@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react'
+import React, { useEffect, useState, useRef } from 'react'
 import { renderMarkup } from '../utils/markup.jsx'
 import { apiFetch } from '../utils/api.js'
 
@@ -12,6 +12,15 @@ export default function MnemonicPanel({ item, questionType, audioEnabled = true,
   const studyMaterial = item.study_material
   const isVocab = item.subject_type === 'vocabulary' || item.subject_type === 'kana_vocabulary'
   const hasAudio = audioEnabled && isVocab && item.pronunciation_audios && item.pronunciation_audios.length > 0
+
+  useEffect(() => {
+    if (audioEnabled) return
+    if (audioRef.current) {
+      audioRef.current.pause()
+      audioRef.current = null
+    }
+    setAudioPlaying(false)
+  }, [audioEnabled])
 
   async function handleAddSynonym() {
     const value = synonymValue.trim()

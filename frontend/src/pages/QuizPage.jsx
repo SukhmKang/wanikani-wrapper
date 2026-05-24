@@ -12,6 +12,7 @@ import { apiFetch } from '../utils/api.js'
 const INITIAL_BATCH = 5
 const BACKGROUND_CHUNK = 10
 const LESSON_BATCH_SIZE = 5
+const AUDIO_MUTED_KEY = 'wk-audio-muted'
 
 function shuffle(arr) {
   const a = [...arr]
@@ -41,19 +42,36 @@ const SUBJECT_COLORS = {
   kana_vocabulary: 'bg-purple-500',
 }
 
-function LessonInfoScreen({ item, onGotIt, batchProgress, batchSize, onStudyMaterialUpdate }) {
+function getInitialAudioMuted() {
+  return localStorage.getItem(AUDIO_MUTED_KEY) === 'true'
+}
+
+function LessonInfoScreen({ item, onGotIt, batchProgress, batchSize, audioMuted, onStudyMaterialUpdate }) {
   const subjectColor = SUBJECT_COLORS[item.subject_type] || 'bg-gray-600'
-  const hasAudio = (item.subject_type === 'vocabulary' || item.subject_type === 'kana_vocabulary')
+  const hasAudio = !audioMuted
+    && (item.subject_type === 'vocabulary' || item.subject_type === 'kana_vocabulary')
     && item.pronunciation_audios?.length > 0
 
   const [showSynonymInput, setShowSynonymInput] = useState(false)
   const [synonymValue, setSynonymValue] = useState('')
   const [synonymLoading, setSynonymLoading] = useState(false)
+  const audioRef = React.useRef(null)
 
   useEffect(() => {
-    if (!hasAudio) return
-    new Audio(item.pronunciation_audios[0].url).play().catch(() => {})
-  }, [item.subject_id])
+    if (!hasAudio) {
+      audioRef.current?.pause()
+      audioRef.current = null
+      return
+    }
+
+    const el = new Audio(item.pronunciation_audios[0].url)
+    audioRef.current = el
+    el.play().catch(() => {})
+    return () => {
+      el.pause()
+      if (audioRef.current === el) audioRef.current = null
+    }
+  }, [hasAudio, item.subject_id])
 
   async function handleAddSynonym() {
     const value = synonymValue.trim()
@@ -103,7 +121,12 @@ function LessonInfoScreen({ item, onGotIt, batchProgress, batchSize, onStudyMate
           </p>
           {hasAudio && (
             <button
-              onClick={() => new Audio(item.pronunciation_audios[0].url).play().catch(() => {})}
+              onClick={() => {
+                audioRef.current?.pause()
+                const el = new Audio(item.pronunciation_audios[0].url)
+                audioRef.current = el
+                el.play().catch(() => {})
+              }}
               className="mt-3 flex items-center gap-2 mx-auto px-3 py-1.5 bg-blue-700/40 hover:bg-blue-600/50 text-blue-300 rounded-lg text-sm transition-all"
             >
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -263,6 +286,7 @@ export default function QuizPage({ mode }) {
   const [fetchingMore, setFetchingMore] = useState(false)
   const [error, setError] = useState(null)
   const [sessionDone, setSessionDone] = useState(false)
+  const [audioMuted, setAudioMuted] = useState(getInitialAudioMuted)
 
   // Derived current item (merges assignment fields into subject data)
   const assignment = assignments[currentIdx]
@@ -485,6 +509,7 @@ export default function QuizPage({ mode }) {
 
   // Auto-play audio on correct reading answer
   useEffect(() => {
+    if (audioMuted) return
     if (answerState !== 'correct') return
     const shouldPlay = phase === 'reading' || !needsReading(currentItem)
     if (!shouldPlay) return
@@ -492,7 +517,15 @@ export default function QuizPage({ mode }) {
     if (!audios?.length) return
     const el = new Audio(audios[0].url)
     el.play().catch(() => {})
-  }, [answerState])
+  }, [answerState, audioMuted])
+
+  function toggleAudioMuted() {
+    setAudioMuted(prev => {
+      const next = !prev
+      localStorage.setItem(AUDIO_MUTED_KEY, String(next))
+      return next
+    })
+  }
 
   const handleNextRef = React.useRef(null)
   const handleUndoRef = React.useRef(null)
@@ -762,7 +795,29 @@ export default function QuizPage({ mode }) {
             <p className="text-white font-semibold capitalize">{mode}</p>
             <p className="text-gray-400 text-xs">{remaining} remaining</p>
           </div>
-          <div className="text-right text-sm text-gray-400">{completed} done</div>
+          <div className="flex items-center justify-end gap-2 min-w-24">
+            <button
+              onClick={toggleAudioMuted}
+              className={`w-9 h-9 rounded-lg flex items-center justify-center transition-all active:scale-95 ${
+                audioMuted
+                  ? 'bg-gray-700 text-gray-400 hover:text-gray-200'
+                  : 'bg-blue-700/40 text-blue-300 hover:bg-blue-600/50'
+              }`}
+              title={audioMuted ? 'Audio muted' : 'Audio on'}
+              aria-label={audioMuted ? 'Unmute audio' : 'Mute audio'}
+            >
+              {audioMuted ? (
+                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707A1 1 0 0112 5v14a1 1 0 01-1.707.707L5.586 15zM17 9l4 4m0-4l-4 4" />
+                </svg>
+              ) : (
+                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5L6 9H3v6h3l5 4V5zM15.536 8.464a5 5 0 010 7.072" />
+                </svg>
+              )}
+            </button>
+            <div className="text-right text-sm text-gray-400">{completed} done</div>
+          </div>
         </div>
         <div className="max-w-2xl mx-auto mt-2">
           <div className="h-1.5 bg-gray-700 rounded-full overflow-hidden">
@@ -784,6 +839,7 @@ export default function QuizPage({ mode }) {
               onGotIt={handleLessonLearnNext}
               batchProgress={lessonLearnIdx + 1}
               batchSize={lessonBatchSize}
+              audioMuted={audioMuted}
               onStudyMaterialUpdate={sm => {
                 setEnrichedItems(prev => ({
                   ...prev,
@@ -913,7 +969,7 @@ export default function QuizPage({ mode }) {
                 <MnemonicPanel
                   item={currentItem}
                   questionType={phase}
-                  audioEnabled={phase === 'reading' || !needsReading(currentItem)}
+                  audioEnabled={!audioMuted && (phase === 'reading' || !needsReading(currentItem))}
                   onStudyMaterialUpdate={handleStudyMaterialUpdate}
                 />
               </div>
