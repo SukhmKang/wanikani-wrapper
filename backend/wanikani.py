@@ -8,6 +8,7 @@ WANIKANI_BASE = "https://api.wanikani.com/v2"
 API_KEY = os.getenv("WANIKANI_API_KEY", "")
 
 log = logging.getLogger("wanikani")
+_client: httpx.AsyncClient | None = None
 
 
 class _TokenBucket:
@@ -60,6 +61,20 @@ def get_headers() -> dict[str, str]:
     }
 
 
+def get_client() -> httpx.AsyncClient:
+    global _client
+    if _client is None or _client.is_closed:
+        _client = httpx.AsyncClient(timeout=30.0)
+    return _client
+
+
+async def close_client() -> None:
+    global _client
+    if _client is not None and not _client.is_closed:
+        await _client.aclose()
+    _client = None
+
+
 async def _request_with_retry(client: httpx.AsyncClient, method: str, url: str, **kwargs) -> httpx.Response:
     """Throttle via token bucket, then make a request, retrying on 429 using the Retry-After header."""
     max_retries = 5
@@ -92,49 +107,46 @@ async def _request_with_retry(client: httpx.AsyncClient, method: str, url: str, 
 async def get_all_pages(url: str, params: dict | None = None) -> list[dict]:
     """Fetch all pages of a paginated WaniKani collection."""
     results: list[dict] = []
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        next_url: str | None = url
-        req_params = params or {}
-        first = True
-        while next_url:
-            resp = await _request_with_retry(
-                client, "GET", next_url,
-                headers=get_headers(),
-                params=req_params if first else {},
-            )
-            data = resp.json()
-            results.extend(data.get("data", []))
-            next_url = data.get("pages", {}).get("next_url")
-            first = False
+    client = get_client()
+    next_url: str | None = url
+    req_params = params or {}
+    first = True
+    while next_url:
+        resp = await _request_with_retry(
+            client, "GET", next_url,
+            headers=get_headers(),
+            params=req_params if first else {},
+        )
+        data = resp.json()
+        results.extend(data.get("data", []))
+        next_url = data.get("pages", {}).get("next_url")
+        first = False
     log.info("get_all_pages fetched %d items from %s", len(results), url.replace(WANIKANI_BASE, ""))
     return results
 
 
 async def get_one(path: str, params: dict | None = None) -> dict:
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        resp = await _request_with_retry(
-            client, "GET", f"{WANIKANI_BASE}{path}",
-            headers=get_headers(),
-            params=params or {},
-        )
-        return resp.json()
+    resp = await _request_with_retry(
+        get_client(), "GET", f"{WANIKANI_BASE}{path}",
+        headers=get_headers(),
+        params=params or {},
+    )
+    return resp.json()
 
 
 async def post(path: str, body: dict) -> dict:
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        resp = await _request_with_retry(
-            client, "POST", f"{WANIKANI_BASE}{path}",
-            headers=get_headers(),
-            json=body,
-        )
-        return resp.json()
+    resp = await _request_with_retry(
+        get_client(), "POST", f"{WANIKANI_BASE}{path}",
+        headers=get_headers(),
+        json=body,
+    )
+    return resp.json()
 
 
 async def put(path: str, body: dict) -> dict:
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        resp = await _request_with_retry(
-            client, "PUT", f"{WANIKANI_BASE}{path}",
-            headers=get_headers(),
-            json=body,
-        )
-        return resp.json()
+    resp = await _request_with_retry(
+        get_client(), "PUT", f"{WANIKANI_BASE}{path}",
+        headers=get_headers(),
+        json=body,
+    )
+    return resp.json()

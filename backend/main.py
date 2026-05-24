@@ -98,6 +98,11 @@ async def log_memory_usage(request: Request, call_next):
     return response
 
 
+@app.on_event("shutdown")
+async def shutdown_http_clients():
+    await wk.close_client()
+
+
 # ---------------------------------------------------------------------------
 # Pydantic models
 # ---------------------------------------------------------------------------
