@@ -1,5 +1,6 @@
 import logging
 import os
+import resource
 from datetime import datetime, timezone
 from typing import Any
 
@@ -30,6 +31,7 @@ wk.API_KEY = os.getenv("WANIKANI_API_KEY", "")
 
 import httpx
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form
+from fastapi import Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -46,6 +48,54 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def _rss_mb() -> float | None:
+    """Return current resident memory in MB where available."""
+    try:
+        with open("/proc/self/status", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) / 1024
+    except OSError:
+        pass
+
+    try:
+        # macOS reports bytes, Linux reports KiB. This is a fallback for local dev.
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        if rss <= 0:
+            return None
+        return rss / (1024 * 1024) if rss > 10_000_000 else rss / 1024
+    except Exception:
+        return None
+
+
+@app.middleware("http")
+async def log_memory_usage(request: Request, call_next):
+    before = _rss_mb()
+    response = await call_next(request)
+    after = _rss_mb()
+
+    if before is not None and after is not None:
+        log.info(
+            "memory %s %s status=%s before=%.1fMB after=%.1fMB delta=%+.1fMB",
+            request.method,
+            request.url.path,
+            response.status_code,
+            before,
+            after,
+            after - before,
+        )
+    elif after is not None:
+        log.info(
+            "memory %s %s status=%s rss=%.1fMB",
+            request.method,
+            request.url.path,
+            response.status_code,
+            after,
+        )
+
+    return response
 
 
 # ---------------------------------------------------------------------------
