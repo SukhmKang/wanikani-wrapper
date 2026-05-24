@@ -1,6 +1,8 @@
 import logging
 import os
 import resource
+import hashlib
+import hmac
 from datetime import datetime, timezone
 from typing import Any
 
@@ -33,11 +35,13 @@ import httpx
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form
 from fastapi import Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from mnemonics import get_kanji_mnemonics
 
 MAX_DAILY_LESSONS = 20
+APP_PASSWORD_SHA256 = os.getenv("APP_PASSWORD_SHA256", "").strip().lower()
 
 app = FastAPI(title="WaniKani Review App")
 
@@ -48,6 +52,18 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def _authorized(request: Request) -> bool:
+    if not APP_PASSWORD_SHA256:
+        return True
+
+    supplied = request.headers.get("x-app-password", "")
+    if not supplied:
+        return False
+
+    digest = hashlib.sha256(supplied.encode("utf-8")).hexdigest()
+    return hmac.compare_digest(digest, APP_PASSWORD_SHA256)
 
 
 def _rss_mb() -> float | None:
@@ -73,7 +89,14 @@ def _rss_mb() -> float | None:
 @app.middleware("http")
 async def log_memory_usage(request: Request, call_next):
     before = _rss_mb()
-    response = await call_next(request)
+
+    if request.method == "OPTIONS" or not request.url.path.startswith("/api/"):
+        response = await call_next(request)
+    elif not _authorized(request):
+        response = JSONResponse({"detail": "Unauthorized"}, status_code=401)
+    else:
+        response = await call_next(request)
+
     after = _rss_mb()
 
     if before is not None and after is not None:

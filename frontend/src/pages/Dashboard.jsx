@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-
-const API = import.meta.env.VITE_API_BASE_URL
+import { apiFetch } from '../utils/api.js'
 
 function formatDate(dateStr) {
   if (!dateStr) return null
@@ -28,8 +27,8 @@ export default function Dashboard() {
     setLoading(true)
     setError(null)
     Promise.all([
-      fetch(`${API}/api/summary`).then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() }),
-      fetch(`${API}/api/level`).then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() }),
+      apiFetch('/api/summary').then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() }),
+      apiFetch('/api/level').then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() }),
     ])
       .then(([summaryData, levelData]) => {
         setSummary(summaryData)

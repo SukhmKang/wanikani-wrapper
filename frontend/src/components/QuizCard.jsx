@@ -1,8 +1,7 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react'
 import * as wanakana from 'wanakana'
 import { showToast } from '../utils/toast.js'
-
-const API = import.meta.env.VITE_API_BASE_URL
+import { apiFetch } from '../utils/api.js'
 
 const SRS_STAGES = {
   0: { label: 'Lesson', color: 'bg-gray-600' },
@@ -151,7 +150,7 @@ export default function QuizCard({
     formData.append('language', questionType === 'reading' ? 'ja' : 'en')
 
     try {
-      const res = await fetch(`${API}/api/transcribe`, { method: 'POST', body: formData })
+      const res = await apiFetch('/api/transcribe', { method: 'POST', body: formData })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const data = await res.json()
       if (data.transcript) {

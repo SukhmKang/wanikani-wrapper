@@ -7,8 +7,8 @@ import * as wanakana from 'wanakana'
 import { checkMeaning, checkReading } from '../utils/answerCheck.js'
 import { showToast } from '../utils/toast.js'
 import { renderMarkup } from '../utils/markup.jsx'
+import { apiFetch } from '../utils/api.js'
 
-const API = import.meta.env.VITE_API_BASE_URL
 const INITIAL_BATCH = 5
 const BACKGROUND_CHUNK = 10
 const LESSON_BATCH_SIZE = 5
@@ -41,8 +41,6 @@ const SUBJECT_COLORS = {
   kana_vocabulary: 'bg-purple-500',
 }
 
-const API_LESSON = import.meta.env.VITE_API_BASE_URL
-
 function LessonInfoScreen({ item, onGotIt, batchProgress, batchSize, onStudyMaterialUpdate }) {
   const subjectColor = SUBJECT_COLORS[item.subject_type] || 'bg-gray-600'
   const hasAudio = (item.subject_type === 'vocabulary' || item.subject_type === 'kana_vocabulary')
@@ -66,7 +64,7 @@ function LessonInfoScreen({ item, onGotIt, batchProgress, batchSize, onStudyMate
     const newSynonyms = [...currentSynonyms, value]
     try {
       if (studyMaterial?.id) {
-        const res = await fetch(`${API_LESSON}/api/study_materials/${studyMaterial.id}`, {
+        const res = await apiFetch(`/api/study_materials/${studyMaterial.id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ meaning_synonyms: newSynonyms }),
@@ -74,7 +72,7 @@ function LessonInfoScreen({ item, onGotIt, batchProgress, batchSize, onStudyMate
         if (!res.ok) throw new Error()
         onStudyMaterialUpdate({ ...studyMaterial, meaning_synonyms: newSynonyms })
       } else {
-        const res = await fetch(`${API_LESSON}/api/study_materials`, {
+        const res = await apiFetch('/api/study_materials', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ subject_id: item.subject_id, meaning_synonyms: newSynonyms }),
@@ -289,7 +287,7 @@ export default function QuizPage({ mode }) {
   async function fetchSubjectBatch(subjectIds) {
     if (!subjectIds.length) return
     try {
-      const r = await fetch(`${API}/api/subjects/batch?ids=${subjectIds.join(',')}`)
+      const r = await apiFetch(`/api/subjects/batch?ids=${subjectIds.join(',')}`)
       if (!r.ok) return
       const items = await r.json()
       setEnrichedItems(prev => {
@@ -308,7 +306,7 @@ export default function QuizPage({ mode }) {
 
   async function loadAssignments(isRefetch = false) {
     try {
-      const r = await fetch(`${API}/api/assignments?mode=${mode}`)
+      const r = await apiFetch(`/api/assignments?mode=${mode}`)
       if (!r.ok) throw new Error(`HTTP ${r.status}`)
       const data = await r.json()
 
@@ -359,7 +357,7 @@ export default function QuizPage({ mode }) {
 
   async function submitReview(assignmentId, incorrectMeaningCount, incorrectReadingCount) {
     try {
-      await fetch(`${API}/api/reviews`, {
+      await apiFetch('/api/reviews', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -470,7 +468,7 @@ export default function QuizPage({ mode }) {
       const batchAssignments = assignments.slice(lessonBatchStart, lessonBatchStart + lessonBatchSize)
       await Promise.allSettled(
         batchAssignments.map(a =>
-          fetch(`${API}/api/assignments/${a.assignment_id}/start`, { method: 'PUT' })
+          apiFetch(`/api/assignments/${a.assignment_id}/start`, { method: 'PUT' })
         )
       )
       setLessonBatchPhase('quizzing')
@@ -562,7 +560,7 @@ export default function QuizPage({ mode }) {
 
   async function checkMeaningWithAI(input, item) {
     try {
-      const r = await fetch(`${API}/api/check_meaning`, {
+      const r = await apiFetch('/api/check_meaning', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

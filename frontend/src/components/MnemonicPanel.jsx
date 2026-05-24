@@ -1,7 +1,6 @@
 import React, { useState, useRef } from 'react'
 import { renderMarkup } from '../utils/markup.jsx'
-
-const API = import.meta.env.VITE_API_BASE_URL
+import { apiFetch } from '../utils/api.js'
 
 export default function MnemonicPanel({ item, questionType, audioEnabled = true, onStudyMaterialUpdate }) {
   const [showSynonymInput, setShowSynonymInput] = useState(false)
@@ -24,7 +23,7 @@ export default function MnemonicPanel({ item, questionType, audioEnabled = true,
       const newSynonyms = [...currentSynonyms, value]
 
       if (studyMaterial?.id) {
-        const res = await fetch(`${API}/api/study_materials/${studyMaterial.id}`, {
+        const res = await apiFetch(`/api/study_materials/${studyMaterial.id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ meaning_synonyms: newSynonyms })
@@ -37,7 +36,7 @@ export default function MnemonicPanel({ item, questionType, audioEnabled = true,
           ...updated.data
         })
       } else {
-        const res = await fetch(`${API}/api/study_materials`, {
+        const res = await apiFetch('/api/study_materials', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
