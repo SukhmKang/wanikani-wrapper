@@ -3,9 +3,11 @@ import os
 import resource
 import hashlib
 import hmac
+import time
 from datetime import datetime, timezone
 from typing import Any
 
+import anthropic
 import pykakasi
 
 log = logging.getLogger(__name__)
@@ -42,6 +44,17 @@ from mnemonics import get_kanji_mnemonics
 
 MAX_DAILY_LESSONS = 20
 APP_PASSWORD_SHA256 = os.getenv("APP_PASSWORD_SHA256", "").strip().lower()
+ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
+
+_anthropic_client = (
+    anthropic.AsyncAnthropic(
+        api_key=ANTHROPIC_API_KEY,
+        timeout=5.0,
+        max_retries=0,
+    )
+    if ANTHROPIC_API_KEY
+    else None
+)
 
 app = FastAPI(title="WaniKani Review App")
 
@@ -124,6 +137,8 @@ async def log_memory_usage(request: Request, call_next):
 @app.on_event("shutdown")
 async def shutdown_http_clients():
     await wk.close_client()
+    if _anthropic_client is not None:
+        await _anthropic_client.close()
 
 
 # ---------------------------------------------------------------------------
@@ -594,8 +609,7 @@ class CheckMeaningBody(BaseModel):
 
 @app.post("/api/check_meaning")
 async def check_meaning(body: CheckMeaningBody) -> dict:
-    anthropic_key = os.getenv("ANTHROPIC_API_KEY", "")
-    if not anthropic_key:
+    if _anthropic_client is None:
         return {"accepted": False}
 
     meanings_str = ", ".join(f'"{m}"' for m in body.accepted_meanings)
@@ -609,18 +623,24 @@ async def check_meaning(body: CheckMeaningBody) -> dict:
         "Reply with exactly one word: yes or no."
     )
 
+    started_at = time.perf_counter()
     try:
-        import anthropic
-        client = anthropic.AsyncAnthropic(api_key=anthropic_key)
-        message = await client.messages.create(
+        message = await _anthropic_client.messages.create(
             model="claude-haiku-4-5-20251001",
             max_tokens=5,
             messages=[{"role": "user", "content": prompt}],
         )
+        duration_ms = (time.perf_counter() - started_at) * 1000
+        log.info(
+            "check_meaning anthropic duration=%.0fms request_id=%s",
+            duration_ms,
+            getattr(message, "_request_id", "unknown"),
+        )
         reply = message.content[0].text.strip().lower()
         return {"accepted": reply.startswith("yes")}
     except Exception as e:
-        log.warning("check_meaning failed: %s", e)
+        duration_ms = (time.perf_counter() - started_at) * 1000
+        log.warning("check_meaning failed after %.0fms: %s", duration_ms, e)
         return {"accepted": False}
 
 
