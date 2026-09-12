@@ -531,6 +531,12 @@ export default function QuizPage({ mode }) {
   const handleUndoRef = React.useRef(null)
   const handleLessonLearnNextRef = React.useRef(null)
 
+  function handleRetryWrongReadingType() {
+    setAnswerState('idle')
+    setWrongReadingTypeInfo(null)
+    setUndoSnapshot(null)
+  }
+
   // Swipe gestures: left → next/got-it, right → undo
   const swipeTouchStart = React.useRef(null)
   function onTouchStart(e) {
@@ -584,6 +590,14 @@ export default function QuizPage({ mode }) {
         if (e.target.tagName !== 'INPUT' && e.target.tagName !== 'TEXTAREA') {
           e.preventDefault()
           handleNextRef.current?.()
+        }
+      }
+      // Escape retries a kunyomi/onyomi mismatch without penalizing the answer.
+      if (e.key === 'Escape' && answerState === 'wrong-reading-type') {
+        const isTypingTarget = e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable
+        if (!isTypingTarget) {
+          e.preventDefault()
+          handleRetryWrongReadingType()
         }
       }
     }
@@ -906,7 +920,7 @@ export default function QuizPage({ mode }) {
                   )}!
                 </p>
                 <button
-                  onClick={() => { setAnswerState('idle'); setWrongReadingTypeInfo(null); setUndoSnapshot(null) }}
+                  onClick={handleRetryWrongReadingType}
                   className="w-full py-2.5 bg-gray-700 hover:bg-gray-600 text-white font-semibold rounded-xl transition-all active:scale-95"
                 >
                   Try Again
