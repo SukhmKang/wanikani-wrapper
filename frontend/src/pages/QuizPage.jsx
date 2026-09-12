@@ -586,7 +586,7 @@ export default function QuizPage({ mode }) {
         }
       }
       // Enter to advance when in a confirmed answer state
-      if (e.key === 'Enter' && (answerState === 'correct' || answerState === 'incorrect' || answerState === 'blacklisted')) {
+      if (!sessionDone && !fetchingMore && e.key === 'Enter' && (answerState === 'correct' || answerState === 'incorrect' || answerState === 'blacklisted')) {
         if (e.target.tagName !== 'INPUT' && e.target.tagName !== 'TEXTAREA') {
           e.preventDefault()
           handleNextRef.current?.()
@@ -603,7 +603,7 @@ export default function QuizPage({ mode }) {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [answerState])
+  }, [answerState, sessionDone, fetchingMore])
 
   async function checkMeaningWithAI(input, item) {
     try {
@@ -693,7 +693,7 @@ export default function QuizPage({ mode }) {
   }
 
   function handleNext() {
-    if (!currentItem) return
+    if (sessionDone || fetchingMore || !currentItem) return
 
     if (answerState === 'correct') {
       if (phase === 'meaning' && needsReading(currentItem)) {
@@ -702,6 +702,8 @@ export default function QuizPage({ mode }) {
         setCorrectAnswer('')
         setUndoSnapshot(null)
       } else {
+        // Ignore duplicate keyboard/click events while React is rendering the next item.
+        if (completedIdsRef.current.has(currentItem.assignment_id)) return
         completedIdsRef.current.add(currentItem.assignment_id)
         submitReview(currentItem.assignment_id, incorrectMeaning, incorrectReading)
         setCompleted(prev => prev + 1)
