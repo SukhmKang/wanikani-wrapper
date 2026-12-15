@@ -109,18 +109,21 @@ async def get_all_pages(url: str, params: dict | None = None) -> list[dict]:
     results: list[dict] = []
     client = get_client()
     next_url: str | None = url
-    req_params = params or {}
-    first = True
+    seen = set()
     while next_url:
+        if next_url in seen:
+            raise RuntimeError("WaniKani returned a repeated pagination URL")
+        seen.add(next_url)
         resp = await _request_with_retry(
             client, "GET", next_url,
             headers=get_headers(),
-            params=req_params if first else {},
+            # HTTPX replaces the query even with params={}. Keep the cursor in next_url.
+            params=params,
         )
         data = resp.json()
         results.extend(data.get("data", []))
         next_url = data.get("pages", {}).get("next_url")
-        first = False
+        params = None
     log.info("get_all_pages fetched %d items from %s", len(results), url.replace(WANIKANI_BASE, ""))
     return results
 
