@@ -101,3 +101,10 @@ Set `VITE_API_BASE_URL` on the Vercel frontend to the HTTPS API origin and
 rebuild. The browser validates assignment timestamps before studying. Keep
 one backend worker so the WaniKani rate limiter is shared. The local runner
 is for loopback use only.
+
+The live site connects directly to the VPS. If the browser cannot reach
+the API hostname, it can use the site's same-origin Vercel rewrite to the
+same VPS for five minutes. Only GET requests are immediately retried.
+The sync queue still reconciles uncertain writes. When changing domains,
+keep the production origins in `frontend/src/utils/transport.js` and the
+destination in `frontend/vercel.json` aligned with the Vite setting.

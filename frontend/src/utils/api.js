@@ -1,6 +1,10 @@
+import { createTransport } from './transport.js'
+
 const PASSWORD = 'wk-app-password'
 const SESSION = 'wk-login-id'
 export const API_BASE_URL = (import.meta.env?.VITE_API_BASE_URL || '').replace(/\/+$/, '')
+
+const request = createTransport(API_BASE_URL, globalThis.location?.origin)
 
 // Support restricted storage contexts without treating a failed write as a login.
 const volatile = new Map()
@@ -86,7 +90,7 @@ export async function apiFetch(path, options = {}) {
   const headers = new Headers(init.headers)
   if (password && !headers.has('X-App-Password')) headers.set('X-App-Password', password)
 
-  const response = await fetch(API_BASE_URL + path, {
+  const response = await request(path, {
     ...init, headers, signal: requestSignal(signal, timeoutMs),
   })
   // A delayed response from a previous login must not clear the new session.
