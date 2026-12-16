@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
-import { apiFetch, getAppPassword, setAppPassword } from '../utils/api.js'
+import { getAppPassword, onAuthRequired } from '../utils/api.js'
+import { unlock } from '../utils/studyData.js'
 
 export default function AuthGate({ children }) {
   const [unlocked, setUnlocked] = useState(() => Boolean(getAppPassword()))
@@ -13,24 +14,19 @@ export default function AuthGate({ children }) {
       setPassword('')
       setError('Passcode required')
     }
-    window.addEventListener('app-auth-required', lock)
-    return () => window.removeEventListener('app-auth-required', lock)
+    return onAuthRequired(lock)
   }, [])
 
   async function handleSubmit(e) {
     e.preventDefault()
     const value = password.trim()
-    if (!value) return
+    if (loading || !value) return
 
     setLoading(true)
     setError('')
-    setAppPassword(value)
 
     try {
-      const response = await apiFetch('/api/summary')
-      if (!response.ok) {
-        throw new Error(response.status === 401 ? 'Incorrect passcode' : `HTTP ${response.status}`)
-      }
+      await unlock(value)
       setUnlocked(true)
       setPassword('')
     } catch (err) {
@@ -52,6 +48,8 @@ export default function AuthGate({ children }) {
 
         <input
           type="password"
+          aria-label="Passcode"
+          disabled={loading}
           value={password}
           onChange={e => setPassword(e.target.value)}
           autoFocus
@@ -60,7 +58,7 @@ export default function AuthGate({ children }) {
           placeholder="Passcode"
         />
 
-        {error && <p className="text-red-300 text-sm">{error}</p>}
+        {error && <p role="alert" className="text-red-300 text-sm">{error}</p>}
 
         <button
           type="submit"

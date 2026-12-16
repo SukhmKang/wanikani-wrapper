@@ -7,20 +7,22 @@ function normalizeMeaning(str) {
   return str.toLowerCase().trim().replace(/\s+/g, ' ')
 }
 
-function levenshtein(a, b) {
-  const m = a.length, n = b.length
-  const dp = Array.from({ length: m + 1 }, (_, i) => [i, ...Array(n).fill(0)])
-  for (let j = 0; j <= n; j++) dp[0][j] = j
-  for (let i = 1; i <= m; i++)
-    for (let j = 1; j <= n; j++)
-      dp[i][j] = a[i-1] === b[j-1] ? dp[i-1][j-1] : 1 + Math.min(dp[i-1][j], dp[i][j-1], dp[i-1][j-1])
-  return dp[m][n]
-}
-
+// Only a single insertion, deletion or substitution is allowed. Bound work to
+// the length of the answer and avoid allocating a matrix on each keystroke.
 function isClose(input, target) {
-  return levenshtein(input, target) <= 1
+  if (Math.min(input.length, target.length) <= 3) return input === target
+  if (Math.abs(input.length - target.length) > 1) return false
+  let changed = false
+  let i = 0, j = 0
+  while (i < input.length && j < target.length) {
+    if (input[i] === target[j]) { i++; j++; continue }
+    if (changed) return false
+    changed = true
+    if (input.length >= target.length) i++
+    if (input.length <= target.length) j++
+  }
+  return !changed || (i === input.length && j === target.length)
 }
-
 /**
  * Check a meaning answer against the item.
  * Returns { correct: boolean, blacklisted: boolean }
@@ -36,6 +38,10 @@ export function checkMeaning(input, item) {
   if (isBlacklisted) {
     return { correct: false, blacklisted: true }
   }
+
+  if (item.auxiliary_meanings?.some(am =>
+    am.type === 'whitelist' && normalizeMeaning(am.meaning) === normalized
+  )) return { correct: true, blacklisted: false }
 
   // Check accepted meanings
   const acceptedMeanings = (item.meanings || []).filter(m => m.accepted_answer)

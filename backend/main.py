@@ -1,70 +1,60 @@
-import logging
-import os
-import resource
+import asyncio
 import hashlib
 import hmac
+import logging
+import os
+import re
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Any
-
-import anthropic
-import pykakasi
-
-log = logging.getLogger(__name__)
-_kakasi = pykakasi.kakasi()
-
-def _to_hiragana(text: str) -> str:
-    """Convert a Japanese string (kanji/katakana/mixed) to hiragana."""
-    return "".join(item["hira"] for item in _kakasi.convert(text))
-
-from dotenv import load_dotenv
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    datefmt="%H:%M:%S",
-)
-
-load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
-
-# Re-apply API_KEY after dotenv loads (wanikani.py reads os.getenv at import time,
-# so we patch it here after the env is populated)
-import wanikani as wk
-
-wk.API_KEY = os.getenv("WANIKANI_API_KEY", "")
 
 import httpx
-from fastapi import FastAPI, HTTPException, UploadFile, File, Form
-from fastapi import Request
+from dotenv import load_dotenv
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from mnemonics import get_kanji_mnemonics
+import grading
+import study
+import wanikani as wk
+from cache_store import Cache
+from review_sync import sync_router
 
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
+log = logging.getLogger(__name__)
+load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
+wk.API_KEY = os.getenv("WANIKANI_API_KEY", "")
+cache = Cache(wk.API_KEY)
+grader = grading.Grader(cache)
+level_lock = asyncio.Lock()
 MAX_DAILY_LESSONS = 20
 APP_PASSWORD_SHA256 = os.getenv("APP_PASSWORD_SHA256", "").strip().lower()
-ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
+voice_client = None
+_kakasi = None
 
-_anthropic_client = (
-    anthropic.AsyncAnthropic(
-        api_key=ANTHROPIC_API_KEY,
-        timeout=5.0,
-        max_retries=0,
-    )
-    if ANTHROPIC_API_KEY
-    else None
-)
 
-app = FastAPI(title="WaniKani Review App")
+@asynccontextmanager
+async def lifespan(app):
+    try:
+        yield
+    finally:
+        await grader.close()
+        await wk.close_client()
+        if voice_client:
+            await voice_client.close()
+        cache.close()
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+
+app = FastAPI(title="WaniKani Review App", lifespan=lifespan)
+if os.getenv("WK_PRODUCTION") == "1" and (not re.fullmatch("[a-f0-9]{64}", APP_PASSWORD_SHA256) or not wk.API_KEY):
+    raise RuntimeError("Production requires a passcode hash and WaniKani key")
+
+
+@app.get("/healthz")
+async def health():
+    return {"ok": True}
 
 
 def _authorized(request: Request) -> bool:
@@ -75,75 +65,48 @@ def _authorized(request: Request) -> bool:
     if not supplied:
         return False
 
-    digest = hashlib.sha256(supplied.encode("utf-8")).hexdigest()
-    return hmac.compare_digest(digest, APP_PASSWORD_SHA256)
-
-
-def _rss_mb() -> float | None:
-    """Return current resident memory in MB where available."""
-    try:
-        with open("/proc/self/status", encoding="utf-8") as f:
-            for line in f:
-                if line.startswith("VmRSS:"):
-                    return int(line.split()[1]) / 1024
-    except OSError:
-        pass
-
-    try:
-        # macOS reports bytes, Linux reports KiB. This is a fallback for local dev.
-        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        if rss <= 0:
-            return None
-        return rss / (1024 * 1024) if rss > 10_000_000 else rss / 1024
-    except Exception:
-        return None
+    provided = hashlib.sha256(supplied.encode("utf-8")).hexdigest()
+    return hmac.compare_digest(provided, APP_PASSWORD_SHA256)
 
 
 @app.middleware("http")
-async def log_memory_usage(request: Request, call_next):
-    before = _rss_mb()
-
-    if request.method == "OPTIONS" or not request.url.path.startswith("/api/"):
-        response = await call_next(request)
-    elif not _authorized(request):
-        response = JSONResponse({"detail": "Unauthorized"}, status_code=401)
-    else:
-        response = await call_next(request)
-
-    after = _rss_mb()
-
-    if before is not None and after is not None:
-        log.info(
-            "memory %s %s status=%s before=%.1fMB after=%.1fMB delta=%+.1fMB",
-            request.method,
-            request.url.path,
-            response.status_code,
-            before,
-            after,
-            after - before,
-        )
-    elif after is not None:
-        log.info(
-            "memory %s %s status=%s rss=%.1fMB",
-            request.method,
-            request.url.path,
-            response.status_code,
-            after,
-        )
-
+async def authenticate(request: Request, call_next):
+    if request.url.path.startswith("/api/") and not _authorized(request):
+        return JSONResponse({"detail": "Incorrect passcode"}, status_code=401)
+    start = time.perf_counter()
+    response = await call_next(request)
+    response.headers["Server-Timing"] = f"app;dur={(time.perf_counter()-start)*1000:.1f}"
+    response.headers["Cache-Control"] = "no-store"
     return response
 
 
-@app.on_event("shutdown")
-async def shutdown_http_clients():
-    await wk.close_client()
-    if _anthropic_client is not None:
-        await _anthropic_client.close()
+@app.exception_handler(httpx.HTTPStatusError)
+async def upstream_error(request, exc):
+    code = exc.response.status_code
+    detail = f"WaniKani returned HTTP {code}. Please retry."
+    if code == 403 and "hibernating" in exc.response.text.lower():
+        detail = "Your account is hibernating. Sign in on wanikani.com, then retry."
+    if code == 401:
+        code, detail = 502, "WaniKani rejected the server API key."
+    return JSONResponse({"detail": detail}, status_code=code)
 
 
-# ---------------------------------------------------------------------------
-# Pydantic models
-# ---------------------------------------------------------------------------
+@app.exception_handler(httpx.RequestError)
+async def unavailable(request, exc):
+    return JSONResponse({"detail": "WaniKani is unavailable. Please retry."}, status_code=503)
+
+
+# Keep CORS outside the passcode middleware so browsers can read 401s.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[origin.strip() for origin in os.getenv(
+        "WK_ORIGINS", "https://wanikani-wrapper.vercel.app,http://localhost:3000,http://127.0.0.1:3000"
+    ).split(",")],
+    allow_methods=["GET", "POST", "PUT"],
+    allow_headers=["Content-Type", "X-App-Password"],
+    max_age=3600,
+)
+
 
 class ReviewBody(BaseModel):
     assignment_id: int
@@ -165,232 +128,90 @@ class StudyMaterialUpdateBody(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-def _extract_subject_data(raw_subject: dict) -> dict:
-    """Flatten a raw WaniKani subject API response into a simpler dict."""
-    sid = raw_subject["id"]
-    stype = raw_subject["object"]
-    d = raw_subject["data"]
-
-    characters = d.get("characters") or d.get("slug", "")
-
-    meanings = [
-        {
-            "meaning": m["meaning"],
-            "primary": m["primary"],
-            "accepted_answer": m["accepted_answer"],
-        }
-        for m in d.get("meanings", [])
-    ]
-
-    auxiliary_meanings = [
-        {"meaning": m["meaning"], "type": m["type"]}
-        for m in d.get("auxiliary_meanings", [])
-    ]
-
-    readings = [
-        {
-            "reading": r["reading"],
-            "primary": r["primary"],
-            "accepted_answer": r["accepted_answer"],
-            **({"type": r["type"]} if "type" in r else {}),
-        }
-        for r in d.get("readings", [])
-    ]
-
-    pronunciation_audios = [
-        {
-            "url": a["url"],
-            "content_type": a["content_type"],
-            "metadata": a.get("metadata", {}),
-        }
-        for a in d.get("pronunciation_audios", [])
-    ]
-
-    return {
-        "subject_id": sid,
-        "subject_type": stype,
-        "characters": characters,
-        "level": d.get("level", 0),
-        "meanings": meanings,
-        "auxiliary_meanings": auxiliary_meanings,
-        "meaning_mnemonic": d.get("meaning_mnemonic", "") or "",
-        "reading_mnemonic": d.get("reading_mnemonic", "") or "",
-        "readings": readings,
-        "pronunciation_audios": pronunciation_audios,
-        "kanji_mnemonics": get_kanji_mnemonics(characters),
-    }
-
-
-async def _fetch_subjects_by_ids(subject_ids: list[int]) -> dict[int, dict]:
-    """Batch-fetch subjects by their IDs (chunked to keep URL length sane)."""
-    if not subject_ids:
-        return {}
-
-    subjects: dict[int, dict] = {}
-    chunk_size = 500
-
-    for i in range(0, len(subject_ids), chunk_size):
-        chunk = subject_ids[i : i + chunk_size]
-        ids_param = ",".join(str(s) for s in chunk)
-        raw_list = await wk.get_all_pages(
-            f"{wk.WANIKANI_BASE}/subjects",
-            params={"ids": ids_param},
-        )
-        for raw in raw_list:
-            subjects[raw["id"]] = _extract_subject_data(raw)
-
-    return subjects
-
-
-async def _count_lessons_started_today() -> int:
-    """Count assignments that were started today (UTC), to respect the daily lesson cap."""
-    today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-    assignments = await wk.get_all_pages(
-        f"{wk.WANIKANI_BASE}/assignments",
-        params={"updated_after": today_start.isoformat()},
-    )
-    count = 0
-    for a in assignments:
-        started_at = a["data"].get("started_at")
-        if started_at:
-            started_dt = datetime.fromisoformat(started_at.replace("Z", "+00:00"))
-            if started_dt >= today_start:
-                count += 1
-    return count
-
-
-async def _fetch_study_materials_map() -> dict[int, dict]:
-    """Fetch all study materials and return a dict keyed by subject_id."""
-    raw_list = await wk.get_all_pages(f"{wk.WANIKANI_BASE}/study_materials")
-    return _parse_study_materials(raw_list)
-
-
-async def _fetch_study_materials_for_ids(subject_ids: list[int]) -> dict[int, dict]:
-    """Fetch study materials only for specific subject IDs."""
-    ids_param = ",".join(str(i) for i in subject_ids)
-    raw_list = await wk.get_all_pages(
-        f"{wk.WANIKANI_BASE}/study_materials",
-        params={"subject_ids": ids_param},
-    )
-    return _parse_study_materials(raw_list)
-
-
-def _parse_study_materials(raw_list: list[dict]) -> dict[int, dict]:
-    result: dict[int, dict] = {}
-    for raw in raw_list:
-        d = raw["data"]
-        result[d["subject_id"]] = {
-            "id": raw["id"],
-            "subject_id": d["subject_id"],
-            "meaning_note": d.get("meaning_note", "") or "",
-            "reading_note": d.get("reading_note", "") or "",
-            "meaning_synonyms": d.get("meaning_synonyms", []) or [],
-        }
-    return result
-
-
-# ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
 
 @app.get("/api/summary")
-async def get_summary() -> dict:
-    try:
-        resp = await wk.get_one("/summary")
-    except httpx.HTTPStatusError as e:
-        raise HTTPException(status_code=e.response.status_code, detail=str(e))
-
-    data = resp.get("data", {})
+async def get_summary(defer_lessons: bool = False) -> dict:
+    # After a long absence the first lesson count can span many API pages.
+    # The new client can resolve that card separately without delaying reviews.
+    data = (await wk.get_one("/summary"))["data"]
     now = datetime.now(timezone.utc)
 
-    def parse_dt(s: str | None):
-        if not s:
-            return None
-        return datetime.fromisoformat(s.replace("Z", "+00:00"))
+    def due(name):
+        return [sid for bucket in data.get(name, [])
+                if bucket.get("available_at") and datetime.fromisoformat(
+                    bucket["available_at"].replace("Z", "+00:00")) <= now
+                for sid in bucket.get("subject_ids", [])]
 
-    # Only include buckets that are already available (available_at <= now)
-    lesson_subject_ids: list[int] = []
-    for bucket in data.get("lessons", []):
-        available_at = parse_dt(bucket.get("available_at"))
-        if available_at and available_at <= now:
-            lesson_subject_ids.extend(bucket.get("subject_ids", []))
-
-    review_subject_ids: list[int] = []
-    for bucket in data.get("reviews", []):
-        available_at = parse_dt(bucket.get("available_at"))
-        if available_at and available_at <= now:
-            review_subject_ids.extend(bucket.get("subject_ids", []))
-
-    lessons_done_today = await _count_lessons_started_today()
-    remaining_lessons = max(0, MAX_DAILY_LESSONS - lessons_done_today)
-
+    lessons = due("lessons")
+    remaining = study.cached_remaining(cache, now, MAX_DAILY_LESSONS)
+    pending = bool(lessons and defer_lessons and remaining is None)
+    if lessons and remaining is None and not pending:
+        remaining = max(0, MAX_DAILY_LESSONS - await study.lessons_today(cache))
     return {
-        "lessons": lesson_subject_ids[:remaining_lessons],
-        "reviews": review_subject_ids,
+        "lessons": [] if pending else lessons[:remaining],
+        "lessons_pending": pending,
+        "reviews": due("reviews"),
         "next_reviews_at": data.get("next_reviews_at"),
+        "grading_version": grader.version,
+        "sync_version": 1,
     }
 
 
+REVIEW_BATCH_SIZE = 50
+
+
 @app.get("/api/assignments")
-async def get_assignments(mode: str = "reviews") -> list[dict]:
+async def get_assignments(mode: str = "reviews", exclude: str = "") -> list[dict]:
     """Lightweight endpoint — returns assignment IDs only, no subject hydration."""
     if mode not in ("reviews", "lessons"):
         raise HTTPException(status_code=400, detail="mode must be 'reviews' or 'lessons'")
-    try:
-        if mode == "reviews":
-            raw = await wk.get_one(
-                "/assignments",
-                params={"immediately_available_for_review": "true", "per_page": REVIEW_BATCH_SIZE},
-            )
-            assignments = raw.get("data", [])
-        else:
-            all_assignments = await wk.get_all_pages(
-                f"{wk.WANIKANI_BASE}/assignments",
-                params={"immediately_available_for_lessons": "true"},
-            )
-            lessons_done_today = await _count_lessons_started_today()
-            remaining = max(0, MAX_DAILY_LESSONS - lessons_done_today)
-            assignments = all_assignments[:remaining]
-    except httpx.HTTPStatusError as e:
-        raise HTTPException(status_code=e.response.status_code, detail=str(e))
+    if mode == "reviews":
+        try:
+            excluded = {int(value) for value in exclude.split(",") if value}
+        except ValueError:
+            raise HTTPException(400, "Invalid assignment IDs")
+        # Filter pending and recently submitted reviews before limiting the batch.
+        rows = await wk.get_one("/assignments", params={"immediately_available_for_review": "true"})
+        assignments = [row for row in rows["data"] if row["id"] not in excluded][:REVIEW_BATCH_SIZE]
+    else:
+        lessons_page, lessons_done_today = await asyncio.gather(
+            wk.get_one("/assignments", params={"immediately_available_for_lessons": "true"}),
+            study.lessons_today(cache),
+        )
+        all_assignments = lessons_page["data"]
+        remaining = max(0, MAX_DAILY_LESSONS - lessons_done_today)
+        assignments = all_assignments[:remaining]
 
     return [
-        {"assignment_id": a["id"], "subject_id": a["data"]["subject_id"], "srs_stage": a["data"]["srs_stage"]}
+        {"assignment_id": a["id"], "subject_id": a["data"]["subject_id"], "srs_stage": a["data"]["srs_stage"], "available_at": a["data"].get("available_at"), "unlocked_at": a["data"].get("unlocked_at")}
         for a in assignments
     ]
 
 
 @app.get("/api/subjects/batch")
-async def get_subjects_batch(ids: str) -> list[dict]:
+async def get_subjects_batch(ids: str, cached_ids: str = "") -> list[dict]:
     """Fetch enriched subject data for a comma-separated list of subject IDs."""
     try:
-        subject_ids = [int(i.strip()) for i in ids.split(",") if i.strip()]
+        subject_ids = list(dict.fromkeys(int(i) for i in ids.split(",") if i.strip()))
+        cached = {int(i) for i in cached_ids.split(",") if i.strip()}
+        if len(subject_ids) > 500 or not cached.issubset(subject_ids):
+            raise ValueError
     except ValueError:
         raise HTTPException(status_code=400, detail="ids must be comma-separated integers")
     if not subject_ids:
         return []
-    try:
-        subjects_map = await _fetch_subjects_by_ids(subject_ids)
-        study_materials_map = await _fetch_study_materials_for_ids(subject_ids)
-    except httpx.HTTPStatusError as e:
-        raise HTTPException(status_code=e.response.status_code, detail=str(e))
-
-    return [
-        {**subjects_map[sid], "study_material": study_materials_map.get(sid)}
-        for sid in subject_ids
-        if sid in subjects_map
-    ]
+    return await study.subjects_batch(cache, subject_ids, cached)
 
 
 @app.get("/api/level")
 async def get_level() -> dict:
-    try:
-        progressions = await wk.get_all_pages(f"{wk.WANIKANI_BASE}/level_progressions")
-    except httpx.HTTPStatusError as e:
-        raise HTTPException(status_code=e.response.status_code, detail=str(e))
+    async with level_lock:
+        progressions = cache.get("levels")
+        if progressions is None:
+            progressions = await wk.get_all_pages(f"{wk.WANIKANI_BASE}/level_progressions")
+            cache.put("levels", progressions, 300)
 
     if not progressions:
         return {"level": 1, "started_at": None, "passed_at": None}
@@ -403,104 +224,22 @@ async def get_level() -> dict:
     }
 
 
-REVIEW_BATCH_SIZE = 50
-
-
 @app.get("/api/queue")
 async def get_queue(mode: str = "reviews") -> list[dict]:
-    if mode not in ("reviews", "lessons"):
-        raise HTTPException(status_code=400, detail="mode must be 'reviews' or 'lessons'")
-
-    try:
-        if mode == "reviews":
-            # Only fetch one page capped at REVIEW_BATCH_SIZE — no need to load all 400+
-            raw = await wk.get_one(
-                "/assignments",
-                params={"immediately_available_for_review": "true", "per_page": REVIEW_BATCH_SIZE},
-            )
-            assignments = raw.get("data", [])
-        else:
-            all_lesson_assignments = await wk.get_all_pages(
-                f"{wk.WANIKANI_BASE}/assignments",
-                params={"immediately_available_for_lessons": "true"},
-            )
-            lessons_done_today = await _count_lessons_started_today()
-            remaining_lessons = max(0, MAX_DAILY_LESSONS - lessons_done_today)
-            assignments = all_lesson_assignments[:remaining_lessons]
-    except httpx.HTTPStatusError as e:
-        raise HTTPException(status_code=e.response.status_code, detail=str(e))
-
+    assignments = await get_assignments(mode)
     if not assignments:
         return []
-
-    subject_ids = [a["data"]["subject_id"] for a in assignments]
-
-    try:
-        subjects_map = await _fetch_subjects_by_ids(subject_ids)
-        study_materials_map = await _fetch_study_materials_map()
-    except httpx.HTTPStatusError as e:
-        raise HTTPException(status_code=e.response.status_code, detail=str(e))
-
-    enriched: list[dict] = []
-    for assignment in assignments:
-        ad = assignment["data"]
-        sid = ad["subject_id"]
-        subject = subjects_map.get(sid)
-        if subject is None:
-            continue
-
-        item = {
-            "assignment_id": assignment["id"],
-            "subject_id": sid,
-            "subject_type": subject["subject_type"],
-            "characters": subject["characters"],
-            "level": subject["level"],
-            "srs_stage": ad.get("srs_stage", 0),
-            "meanings": subject["meanings"],
-            "auxiliary_meanings": subject["auxiliary_meanings"],
-            "meaning_mnemonic": subject["meaning_mnemonic"],
-            "readings": subject["readings"],
-            "pronunciation_audios": subject["pronunciation_audios"],
-            "custom_mnemonic": subject["custom_mnemonic"],
-            "study_material": study_materials_map.get(sid),
-        }
-        enriched.append(item)
-
-    return enriched
+    items = await get_subjects_batch(",".join(str(a["subject_id"]) for a in assignments))
+    by_id = {item["subject_id"]: item for item in items}
+    return [{**by_id[a["subject_id"]], **a} for a in assignments if a["subject_id"] in by_id]
 
 
 @app.get("/api/subjects/{subject_id}")
 async def get_subject(subject_id: int) -> dict:
-    try:
-        raw = await wk.get_one(f"/subjects/{subject_id}")
-    except httpx.HTTPStatusError as e:
-        raise HTTPException(status_code=e.response.status_code, detail=str(e))
-
-    subject = _extract_subject_data(raw)
-
-    # Fetch study material for this subject if it exists
-    try:
-        raw_sm_list = await wk.get_all_pages(
-            f"{wk.WANIKANI_BASE}/study_materials",
-            params={"subject_ids": str(subject_id)},
-        )
-    except httpx.HTTPStatusError as e:
-        raise HTTPException(status_code=e.response.status_code, detail=str(e))
-
-    study_material = None
-    if raw_sm_list:
-        sm = raw_sm_list[0]
-        sd = sm["data"]
-        study_material = {
-            "id": sm["id"],
-            "subject_id": sd["subject_id"],
-            "meaning_note": sd.get("meaning_note", "") or "",
-            "reading_note": sd.get("reading_note", "") or "",
-            "meaning_synonyms": sd.get("meaning_synonyms", []) or [],
-        }
-
-    subject["study_material"] = study_material
-    return subject
+    rows = await get_subjects_batch(str(subject_id))
+    if not rows:
+        raise HTTPException(404, "Subject unavailable")
+    return rows[0]
 
 
 @app.post("/api/reviews")
@@ -513,18 +252,18 @@ async def create_review(body: ReviewBody) -> dict:
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
     }
-    try:
-        return await wk.post("/reviews", payload)
-    except httpx.HTTPStatusError as e:
-        raise HTTPException(status_code=e.response.status_code, detail=e.response.text)
+    return await wk.post("/reviews", payload)
 
 
 @app.put("/api/assignments/{assignment_id}/start")
-async def start_assignment(assignment_id: int) -> dict:
-    try:
-        return await wk.put(f"/assignments/{assignment_id}/start", {})
-    except httpx.HTTPStatusError as e:
-        raise HTTPException(status_code=e.response.status_code, detail=e.response.text)
+async def start_assignment(assignment_id: int, started_at: str | None = None) -> dict:
+    payload = {"assignment": {"started_at": started_at}} if started_at else {}
+    response = await wk.put(f"/assignments/{assignment_id}/start", payload)
+    await study.record_lesson(cache, assignment_id, response.get("data", {}).get("started_at") or started_at)
+    return response
+
+
+app.include_router(sync_router(start_assignment))
 
 
 @app.post("/api/study_materials")
@@ -541,8 +280,8 @@ async def create_study_material(body: StudyMaterialCreateBody) -> dict:
         return await wk.post("/study_materials", payload)
     except httpx.HTTPStatusError as e:
         if e.response.status_code != 422:
-            raise HTTPException(status_code=e.response.status_code, detail=e.response.text)
-        # Already exists — fetch it and PUT instead
+            raise
+        # A stale tab may still think this is the first synonym. Never clear notes.
         existing = await wk.get_all_pages(
             f"{wk.WANIKANI_BASE}/study_materials",
             params={"subject_ids": str(body.subject_id)},
@@ -550,13 +289,10 @@ async def create_study_material(body: StudyMaterialCreateBody) -> dict:
         if not existing:
             raise HTTPException(status_code=422, detail=e.response.text)
         sm_id = existing[0]["id"]
-        update: dict = {}
-        if body.meaning_synonyms is not None:
-            update["meaning_synonyms"] = body.meaning_synonyms
-        if body.meaning_note is not None:
-            update["meaning_note"] = body.meaning_note
-        if body.reading_note is not None:
-            update["reading_note"] = body.reading_note
+        update = body.model_dump(exclude_unset=True, exclude={"subject_id"})
+        if "meaning_synonyms" in update:
+            previous = existing[0]["data"].get("meaning_synonyms") or []
+            update["meaning_synonyms"] = list(dict.fromkeys(previous + body.meaning_synonyms))
         result = await wk.put(f"/study_materials/{sm_id}", {"study_material": update})
         result["data"] = {**result.get("data", {}), "id": sm_id}
         return result
@@ -564,84 +300,19 @@ async def create_study_material(body: StudyMaterialCreateBody) -> dict:
 
 @app.put("/api/study_materials/{study_material_id}")
 async def update_study_material(study_material_id: int, body: StudyMaterialUpdateBody) -> dict:
-    update: dict[str, Any] = {}
-    if body.meaning_synonyms is not None:
-        update["meaning_synonyms"] = body.meaning_synonyms
-    if body.meaning_note is not None:
-        update["meaning_note"] = body.meaning_note
-    if body.reading_note is not None:
-        update["reading_note"] = body.reading_note
-
-    payload = {"study_material": update}
-    try:
-        return await wk.put(f"/study_materials/{study_material_id}", payload)
-    except httpx.HTTPStatusError as e:
-        raise HTTPException(status_code=e.response.status_code, detail=e.response.text)
+    payload = {"study_material": body.model_dump(exclude_none=True)}
+    return await wk.put(f"/study_materials/{study_material_id}", payload)
 
 
 @app.get("/api/study_materials")
-async def get_study_materials() -> dict[str, dict]:
-    try:
-        raw_list = await wk.get_all_pages(f"{wk.WANIKANI_BASE}/study_materials")
-    except httpx.HTTPStatusError as e:
-        raise HTTPException(status_code=e.response.status_code, detail=str(e))
-
-    result: dict[str, dict] = {}
-    for raw in raw_list:
-        d = raw["data"]
-        sid = d["subject_id"]
-        result[str(sid)] = {
-            "id": raw["id"],
-            "subject_id": sid,
-            "meaning_note": d.get("meaning_note", "") or "",
-            "reading_note": d.get("reading_note", "") or "",
-            "meaning_synonyms": d.get("meaning_synonyms", []) or [],
-        }
-    return result
-
-
-class CheckMeaningBody(BaseModel):
-    user_answer: str
-    accepted_meanings: list[str]
-    characters: str
-    subject_type: str
+async def get_study_materials() -> dict:
+    rows = await wk.get_all_pages(f"{wk.WANIKANI_BASE}/study_materials")
+    return study.parse_study_materials(rows)
 
 
 @app.post("/api/check_meaning")
-async def check_meaning(body: CheckMeaningBody) -> dict:
-    if _anthropic_client is None:
-        return {"accepted": False}
-
-    meanings_str = ", ".join(f'"{m}"' for m in body.accepted_meanings)
-    prompt = (
-        f'A student is answering a Japanese {body.subject_type} meaning question for "{body.characters}".\n'
-        f"Accepted meanings: {meanings_str}\n"
-        f'Student answered: "{body.user_answer}"\n\n'
-        "Should this answer be accepted? Say YES if it matches or is very close to an accepted meaning (typos, misspellings, close synonyms). "
-        "In addition to the list, you may also use your knowledge of Japanese to accept answers that are clearly correct translations. "
-        "Say NO if the answer is wrong or a stretch. "
-        "Reply with exactly one word: yes or no."
-    )
-
-    started_at = time.perf_counter()
-    try:
-        message = await _anthropic_client.messages.create(
-            model="claude-haiku-4-5-20251001",
-            max_tokens=5,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        duration_ms = (time.perf_counter() - started_at) * 1000
-        log.info(
-            "check_meaning anthropic duration=%.0fms request_id=%s",
-            duration_ms,
-            getattr(message, "_request_id", "unknown"),
-        )
-        reply = message.content[0].text.strip().lower()
-        return {"accepted": reply.startswith("yes")}
-    except Exception as e:
-        duration_ms = (time.perf_counter() - started_at) * 1000
-        log.warning("check_meaning failed after %.0fms: %s", duration_ms, e)
-        return {"accepted": False}
+async def check_meaning(body: grading.CheckMeaningBody) -> dict:
+    return await grader.check(body)
 
 
 @app.post("/api/transcribe")
@@ -649,6 +320,7 @@ async def transcribe(
     file: UploadFile = File(...),
     language: str = Form(...),
 ) -> dict:
+    global voice_client, _kakasi
     openai_api_key = os.getenv("OPENAI_API_KEY", "")
     if not openai_api_key or openai_api_key == "your_openai_key_here":
         raise HTTPException(status_code=503, detail="OpenAI API key not configured")
@@ -659,20 +331,29 @@ async def transcribe(
     try:
         from openai import AsyncOpenAI
 
-        client = AsyncOpenAI(api_key=openai_api_key)
-        audio_bytes = await file.read()
+        if voice_client is None:
+            voice_client = AsyncOpenAI(api_key=openai_api_key, max_retries=0, timeout=15)
+        audio_bytes = await file.read(10_000_001)
+        if len(audio_bytes) > 10_000_000:
+            raise HTTPException(413, "Please use a shorter recording.")
 
-        transcription = await client.audio.transcriptions.create(
+        transcription = await voice_client.audio.transcriptions.create(
             model="gpt-4o-transcribe",
             file=(file.filename or "audio.webm", audio_bytes, file.content_type or "audio/webm"),
             language=language,
         )
         text = transcription.text
         if language == "ja":
-            text = _to_hiragana(text)
+            if _kakasi is None:
+                import pykakasi
+                _kakasi = pykakasi.kakasi()
+            text = "".join(item["hira"] for item in _kakasi.convert(text))
         return {"transcript": text}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Transcription failed: {str(e)}")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        log.warning("Transcription failed: %s", type(exc).__name__)
+        raise HTTPException(502, "Transcription failed. Please try again.") from exc
 
 
 if __name__ == '__main__':

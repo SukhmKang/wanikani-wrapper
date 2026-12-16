@@ -30,24 +30,18 @@ class _TokenBucket:
             log.warning("429 received — pausing all WaniKani requests for %ds", retry_after)
 
     async def acquire(self):
-        async with self._lock:
-            # Honour any global backoff set by a 429
-            backoff_wait = self._backoff_until - time.monotonic()
-            if backoff_wait > 0:
-                log.info("Global backoff active, waiting %.1fs before next request", backoff_wait)
-                await asyncio.sleep(backoff_wait)
-
-            # Normal token-bucket throttle
-            while True:
+        # Never hold the lock while sleeping. A concurrent 429 can extend
+        # the backoff and must be observed by every waiter before it sends.
+        while True:
+            async with self._lock:
                 now = time.monotonic()
                 self._tokens = min(self._capacity, self._tokens + (now - self._last) * self._rate)
                 self._last = now
-                if self._tokens >= 1:
+                wait = max(self._backoff_until - now, (1 - self._tokens) / self._rate)
+                if wait <= 0:
                     self._tokens -= 1
                     return
-                wait = (1 - self._tokens) / self._rate
-                log.debug("Bucket empty, waiting %.2fs", wait)
-                await asyncio.sleep(wait)
+            await asyncio.sleep(wait)
 
 
 # 55 req/min gives comfortable headroom under WaniKani's 60/min limit
@@ -64,7 +58,7 @@ def get_headers() -> dict[str, str]:
 def get_client() -> httpx.AsyncClient:
     global _client
     if _client is None or _client.is_closed:
-        _client = httpx.AsyncClient(timeout=30.0)
+        _client = httpx.AsyncClient(timeout=12.0, limits=httpx.Limits(keepalive_expiry=60))
     return _client
 
 
@@ -76,32 +70,25 @@ async def close_client() -> None:
 
 
 async def _request_with_retry(client: httpx.AsyncClient, method: str, url: str, **kwargs) -> httpx.Response:
-    """Throttle via token bucket, then make a request, retrying on 429 using the Retry-After header."""
-    max_retries = 5
-    for attempt in range(max_retries):
-        await _limiter.acquire()
-        short_url = url.replace(WANIKANI_BASE, "")
-        params = kwargs.get("params") or {}
-        log.info("→ %s %s %s", method, short_url, params or "")
+    """Retry a short rate limit on reads only. The progress queue owns writes."""
+    for attempt in range(2):
+        try:
+            await asyncio.wait_for(_limiter.acquire(), timeout=5)
+        except asyncio.TimeoutError:
+            request = client.build_request(method, url)
+            response = httpx.Response(429, request=request)
+            raise httpx.HTTPStatusError("Rate limited", request=request, response=response)
         resp = await client.request(method, url, **kwargs)
-        log.info("← %d %s", resp.status_code, short_url)
-
         if resp.status_code == 429:
-            retry_after = int(resp.headers.get("Retry-After", "10"))
-            log.warning("429 on %s (attempt %d/%d) — backing off %ds",
-                        short_url, attempt + 1, max_retries, retry_after)
-            _limiter.notify_rate_limited(retry_after)
-            continue
-
+            try:
+                delay = max(1, int(resp.headers.get("Retry-After", "10")))
+            except ValueError:
+                delay = 10
+            _limiter.notify_rate_limited(delay)
+            if method == "GET" and attempt == 0 and delay <= 3:
+                continue
         resp.raise_for_status()
         return resp
-
-    # Final attempt — let it raise naturally
-    await _limiter.acquire()
-    resp = await client.request(method, url, **kwargs)
-    log.info("← %d %s (final attempt)", resp.status_code, url.replace(WANIKANI_BASE, ""))
-    resp.raise_for_status()
-    return resp
 
 
 async def get_all_pages(url: str, params: dict | None = None) -> list[dict]:
@@ -111,6 +98,8 @@ async def get_all_pages(url: str, params: dict | None = None) -> list[dict]:
     next_url: str | None = url
     seen = set()
     while next_url:
+        if not next_url.startswith(WANIKANI_BASE + "/"):
+            raise ValueError("Unexpected WaniKani pagination host")
         if next_url in seen:
             raise RuntimeError("WaniKani returned a repeated pagination URL")
         seen.add(next_url)

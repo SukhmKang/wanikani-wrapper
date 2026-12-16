@@ -1,0 +1,19 @@
+# Import this file at top level in the existing Caddyfile after replacing the hostname.
+wk-api.example.com {
+	encode zstd gzip
+
+	header {
+		Cache-Control "no-store"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	@api path /healthz /api/*
+	handle @api {
+		reverse_proxy 127.0.0.1:18128
+	}
+	handle {
+		respond 404
+	}
+}

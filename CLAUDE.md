@@ -1,3 +1,8 @@
+> Historical project spec. See [README.md](README.md) for the current architecture,
+> authentication, caching, grading, sync behavior and local commands. The API now
+> requires a passcode in production. Lesson quizzes start assignments after passing
+> and never submit reviews. Use the isolated fixture for write-path tests.
+
 # WaniKani Review App — Project Spec
 
 ## What we're building

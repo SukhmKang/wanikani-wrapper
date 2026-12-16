@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react'
+import SubjectGlyph from './SubjectGlyph.jsx'
+import React, { useEffect, useRef, useState, useLayoutEffect } from 'react'
 import * as wanakana from 'wanakana'
 import { showToast } from '../utils/toast.js'
 import { apiFetch } from '../utils/api.js'
@@ -29,21 +30,23 @@ export default function QuizCard({
   answerState,
   correctAnswer,
   onSubmit,
+  children,
 }) {
-  const [inputValue, setInputValue] = useState('')
+  const generation = useRef(0)
+  const transcript = useRef(null)
   const [transcribing, setTranscribing] = useState(false)
   const inputRef = useRef(null)
-  const wanakanaRef = useRef(null)
   const mediaRecorderRef = useRef(null)
   const audioChunksRef = useRef([])
   const [recording, setRecording] = useState(false)
+  const stopTimer = useRef(null)
   const recordingRef = useRef(false)
   const isTouchDevice = window.matchMedia('(pointer: coarse)').matches
 
   // Keyboard shortcut: hold Ctrl+Space to record (works even when input is focused)
   useEffect(() => {
     function onKeyDown(e) {
-      if (e.code !== 'Space' || !e.ctrlKey) return
+      if (e.code !== 'Space' || !e.ctrlKey || e.target.closest?.('dialog') || e.repeat) return
       if (answerState !== 'idle') return
       if (recordingRef.current || transcribing) return
       e.preventDefault()
@@ -65,56 +68,49 @@ export default function QuizCard({
     }
   }, [answerState, transcribing])
 
-  // Auto-focus input when question changes
-  useEffect(() => {
-    setInputValue('')
-    setTimeout(() => {
-      inputRef.current?.focus()
-    }, 50)
-  }, [item?.subject_id, questionType])
-
-  // Bind/unbind wanakana for reading questions
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = inputRef.current
-    if (!el) return
+    if (questionType !== 'reading') return
+    wanakana.bind(el, { IMEMode: true })
+    return () => wanakana.unbind(el)
+  }, [questionType])
 
-    if (questionType === 'reading') {
-      wanakana.bind(el, { IMEMode: true })
-      wanakanaRef.current = el
-    } else {
-      if (wanakanaRef.current) {
-        try { wanakana.unbind(wanakanaRef.current) } catch (e) {}
-        wanakanaRef.current = null
-      }
-    }
-
-    return () => {
-      if (wanakanaRef.current) {
-        try { wanakana.unbind(wanakanaRef.current) } catch (e) {}
-        wanakanaRef.current = null
-      }
-    }
-  }, [questionType, item?.subject_id])
-
-  // Re-focus after answer state changes back to idle
-  useEffect(() => {
-    if (answerState === 'idle') {
-      setInputValue('')
-      setTimeout(() => inputRef.current?.focus(), 50)
+  useLayoutEffect(() => {
+    if (answerState === 'idle' && !transcribing) {
+      inputRef.current.value = ''
+      inputRef.current.focus({ preventScroll: true })
     }
   }, [answerState])
 
+  useEffect(() => () => {
+    generation.current++
+    clearTimeout(stopTimer.current)
+    transcript.current?.abort()
+    mediaRecorderRef.current?.stream.getTracks().forEach(t => t.stop())
+  }, [])
+
   function handleSubmit(e) {
-    e?.preventDefault()
-    const val = questionType === 'reading' ? inputRef.current?.value || inputValue : inputValue
-    if (!val.trim()) return
-    onSubmit(val.trim())
+    e.preventDefault()
+    if (transcribing || recording || answerState !== 'idle') return
+    const input = inputRef.current.value.trim()
+    if (input) {
+      generation.current++
+      // Resolve a pending IME syllable (e.g. kaize + n) before disabling the field.
+      if (questionType === 'reading') inputRef.current.value = wanakana.toHiragana(input)
+      onSubmit(inputRef.current.value.trim())
+    }
   }
 
   async function handleMicStart() {
-    if (transcribing) return
+    if (transcribing || recording) return
+    const attempt = ++generation.current
+    let stream
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      if (generation.current !== attempt) {
+        stream.getTracks().forEach(t => t.stop())
+        return
+      }
       audioChunksRef.current = []
       const mimeType = ['audio/webm', 'audio/mp4', 'audio/ogg'].find(t => MediaRecorder.isTypeSupported(t)) || ''
       const mr = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
@@ -123,16 +119,22 @@ export default function QuizCard({
         if (e.data.size > 0) audioChunksRef.current.push(e.data)
       }
       mr.start()
+      stopTimer.current = setTimeout(handleMicStop, 30000)
       setRecording(true)
     } catch (err) {
-      console.error('Microphone access denied:', err)
+      stream?.getTracks().forEach(t => t.stop())
       showToast(`Microphone error: ${err.message}`)
     }
   }
 
   async function handleMicStop() {
     const mr = mediaRecorderRef.current
-    if (!mr || mr.state === 'inactive') return
+    if (!mr || mr.state === 'inactive') {
+      if (!transcribing) generation.current++
+      return
+    }
+    const attempt = ++generation.current
+    clearTimeout(stopTimer.current)
     setRecording(false)
     setTranscribing(true)
 
@@ -142,6 +144,8 @@ export default function QuizCard({
       mr.stream?.getTracks().forEach(t => t.stop())
     })
 
+    if (generation.current !== attempt) return
+    transcript.current = new AbortController()
     const mimeType = mr.mimeType || 'audio/webm'
     const ext = mimeType.includes('mp4') ? 'mp4' : mimeType.includes('ogg') ? 'ogg' : 'webm'
     const blob = new Blob(audioChunksRef.current, { type: mimeType })
@@ -150,21 +154,20 @@ export default function QuizCard({
     formData.append('language', questionType === 'reading' ? 'ja' : 'en')
 
     try {
-      const res = await apiFetch('/api/transcribe', { method: 'POST', body: formData })
+      const res = await apiFetch('/api/transcribe', { method: 'POST', body: formData, signal: transcript.current.signal })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const data = await res.json()
-      if (data.transcript) {
+      if (generation.current === attempt && data.transcript) {
         // Strip trailing punctuation (Whisper often appends a period)
         const text = data.transcript.replace(/[。．.、,，!！?？\s]+$/, '').trim()
-        setInputValue(text)
         if (inputRef.current) {
           inputRef.current.value = text
           inputRef.current.dispatchEvent(new Event('input', { bubbles: true }))
         }
-        inputRef.current?.focus()
+        requestAnimationFrame(() => inputRef.current?.focus())
       }
     } catch (err) {
-      console.error('Transcription failed:', err)
+      if (generation.current !== attempt) return
       showToast(`Transcription failed: ${err.message}`)
     } finally {
       setTranscribing(false)
@@ -186,19 +189,18 @@ export default function QuizCard({
     : 'bg-gray-800 border-gray-700'
 
   return (
-    <div className={`rounded-2xl border-2 transition-colors duration-300 overflow-hidden ${cardBg}`}>
+    <div className={`rounded-2xl border-2 transition-colors duration-150 overflow-hidden ${cardBg}`}>
       {/* Subject header */}
-      <div className={`${subjectColor} px-6 py-5`}>
+      <div className={`${subjectColor} px-5 py-3 flex items-center justify-between`}>
         <span className="text-white/80 text-sm font-medium capitalize">
           {item.subject_type.replace('_', ' ')}
         </span>
+        <span className="text-xs font-semibold text-white">{srsInfo.label}</span>
       </div>
 
       {/* Characters */}
-      <div className="px-6 py-8 text-center">
-        <p className="text-7xl font-bold text-white mb-2" style={{ fontFamily: '"Hiragino Kaku Gothic ProN", "Yu Gothic", "Noto Sans JP", sans-serif' }}>
-          {item.characters}
-        </p>
+      <div className="px-4 py-5 sm:py-8 text-center">
+        <SubjectGlyph item={item} />
         <div className="flex items-center justify-center gap-2 mt-3">
           <span className={`px-3 py-1 rounded-full text-xs font-semibold uppercase tracking-wider ${
             questionType === 'meaning'
@@ -211,19 +213,20 @@ export default function QuizCard({
       </div>
 
       {/* Answer form */}
-      <div className="px-6 pb-6">
+      <div className="px-4 pb-4 sm:px-6 sm:pb-6">
         <form onSubmit={handleSubmit} className="space-y-3">
           <div className="relative">
             <input
               ref={inputRef}
               type="text"
-              value={questionType === 'reading' ? undefined : inputValue}
-              defaultValue={questionType === 'reading' ? '' : undefined}
-              onChange={e => {
-                if (questionType !== 'reading') setInputValue(e.target.value)
-                else setInputValue(e.target.value)
+              aria-label={questionType === 'meaning' ? 'Meaning' : 'Reading'}
+              enterKeyHint="go"
+              spellCheck={false}
+              maxLength={256}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && (e.repeat || e.nativeEvent.isComposing)) e.preventDefault()
               }}
-              disabled={isAnswered}
+              disabled={isAnswered || transcribing}
               autoFocus
               placeholder={questionType === 'meaning' ? 'Enter meaning...' : 'Enter reading...'}
               autoCapitalize="none"
@@ -241,11 +244,11 @@ export default function QuizCard({
 
           {/* Result feedback */}
           {answerState === 'correct' && (
-            <div className="flex items-center gap-2 text-green-400 font-medium">
+            <div role="status" className="flex items-center gap-2 text-green-300 font-medium">
               <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
                 <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
               </svg>
-              Correct!
+              Correct!{correctAnswer && <span className="text-sm text-green-100 ml-auto">{correctAnswer}</span>}
             </div>
           )}
           {answerState === 'incorrect' && (
@@ -273,11 +276,12 @@ export default function QuizCard({
           )}
 
           {/* Buttons row */}
-          <div className="flex gap-2">
+          <div className="flex gap-2 empty:hidden">
             {!isAnswered && (
               <>
                 <button
                   type="submit"
+                  disabled={recording || transcribing}
                   className="flex-1 bg-pink-600 hover:bg-pink-500 text-white font-semibold py-2.5 rounded-xl transition-all active:scale-95 select-none"
                 >
                   Submit
@@ -285,8 +289,13 @@ export default function QuizCard({
                 <button
                   type="button"
                   onClick={isTouchDevice ? (recording ? handleMicStop : handleMicStart) : undefined}
-                  onMouseDown={!isTouchDevice ? handleMicStart : undefined}
-                  onMouseUp={!isTouchDevice ? handleMicStop : undefined}
+                  onPointerDown={!isTouchDevice ? e => {
+                    e.currentTarget.setPointerCapture(e.pointerId)
+                    handleMicStart()
+                  } : undefined}
+                  onPointerUp={!isTouchDevice ? handleMicStop : undefined}
+                  onPointerCancel={handleMicStop}
+                  aria-label={recording ? 'Stop recording' : 'Record answer'}
                   disabled={transcribing}
                   className={`px-4 py-2.5 rounded-xl font-medium transition-all active:scale-95 select-none ${
                     recording
@@ -312,6 +321,7 @@ export default function QuizCard({
             )}
           </div>
         </form>
+        {isAnswered && <div className="mt-3">{children}</div>}
       </div>
     </div>
   )

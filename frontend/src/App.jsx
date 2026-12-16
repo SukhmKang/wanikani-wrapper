@@ -1,18 +1,29 @@
-import React from 'react'
+import { lazy, Suspense, useEffect } from 'react'
 import { Routes, Route } from 'react-router-dom'
 import Dashboard from './pages/Dashboard.jsx'
-import QuizPage from './pages/QuizPage.jsx'
+import SyncStatus from './components/SyncStatus.jsx'
 import ToastContainer from './components/ToastContainer.jsx'
 import AuthGate from './components/AuthGate.jsx'
 
+const loadQuiz = () => import('./pages/QuizPage.jsx')
+const QuizPage = lazy(loadQuiz)
+
 export default function App() {
+  useEffect(() => {
+    if (navigator.connection?.saveData) return
+    const timer = setTimeout(() => loadQuiz().catch(() => {}), 300)
+    return () => clearTimeout(timer)
+  }, [])
   return (
     <AuthGate>
-      <Routes>
-        <Route path="/" element={<Dashboard />} />
-        <Route path="/reviews" element={<QuizPage mode="reviews" />} />
-        <Route path="/lessons" element={<QuizPage mode="lessons" />} />
-      </Routes>
+      <SyncStatus />
+      <Suspense fallback={<p role="status" className="text-center mt-24 text-gray-400">Opening session…</p>}>
+        <Routes>
+          <Route path="/" element={<Dashboard />} />
+          <Route path="/reviews" element={<QuizPage key="reviews" mode="reviews" />} />
+          <Route path="/lessons" element={<QuizPage key="lessons" mode="lessons" />} />
+        </Routes>
+      </Suspense>
       <ToastContainer />
     </AuthGate>
   )
