@@ -1,6 +1,7 @@
 import SubjectGlyph from './SubjectGlyph.jsx'
 import React, { useEffect, useRef, useState, useLayoutEffect } from 'react'
 import * as wanakana from 'wanakana'
+import { normalizeReading } from '../utils/answerCheck.js'
 import { showToast } from '../utils/toast.js'
 import { apiFetch } from '../utils/api.js'
 
@@ -46,10 +47,10 @@ export default function QuizCard({
   // Keyboard shortcut: hold Ctrl+Space to record (works even when input is focused)
   useEffect(() => {
     function onKeyDown(e) {
-      if (e.code !== 'Space' || !e.ctrlKey || e.target.closest?.('dialog') || e.repeat) return
+      if (e.code !== 'Space' || !e.ctrlKey || e.target.closest?.('dialog')) return
       if (answerState !== 'idle') return
-      if (recordingRef.current || transcribing) return
       e.preventDefault()
+      if (e.repeat || recordingRef.current || transcribing) return
       recordingRef.current = true
       handleMicStart()
     }
@@ -95,8 +96,8 @@ export default function QuizCard({
     const input = inputRef.current.value.trim()
     if (input) {
       generation.current++
-      // Resolve a pending IME syllable (e.g. kaize + n) before disabling the field.
-      if (questionType === 'reading') inputRef.current.value = wanakana.toHiragana(input)
+      // Show the same completed reading that the checker compares.
+      if (questionType === 'reading') inputRef.current.value = normalizeReading(input)
       onSubmit(inputRef.current.value.trim())
     }
   }
@@ -161,7 +162,7 @@ export default function QuizCard({
         // Strip trailing punctuation (Whisper often appends a period)
         const text = data.transcript.replace(/[。．.、,，!！?？\s]+$/, '').trim()
         if (inputRef.current) {
-          inputRef.current.value = text
+          inputRef.current.value = questionType === 'reading' ? normalizeReading(text) : text
           inputRef.current.dispatchEvent(new Event('input', { bubbles: true }))
         }
         requestAnimationFrame(() => inputRef.current?.focus())

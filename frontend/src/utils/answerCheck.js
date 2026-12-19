@@ -60,26 +60,26 @@ export function checkMeaning(input, item) {
   return { correct: false, blacklisted: false }
 }
 
-/**
- * Check a reading answer against the item.
- * Returns { correct: boolean }
- * Normalizes both input and accepted readings to hiragana before comparing.
- */
-export function checkReading(input, item) {
-  const normalized = input.trim().toLowerCase()
-  if (!normalized) return { correct: false }
+// Run only on completed readings, so the IME can still compose na, nya, etc.
+// Commit syllabic n before removing spaces: "shin you" is しんよう, not しにょう.
+export function normalizeReading(input) {
+  const compact = input.toLowerCase().replace(/[nｎ]{1,2}(?=\s|$)/g, 'ん').replace(/\s+/g, '')
+  return wanakana.toHiragana(compact)
+}
 
-  const inputHiragana = wanakana.toHiragana(normalized)
+export function checkReading(input, item) {
+  const inputHiragana = normalizeReading(input)
+  if (!inputHiragana) return { correct: false }
 
   const allReadings = item.readings || []
   const acceptedReadings = allReadings.filter(r => r.accepted_answer)
 
-  const matches = acceptedReadings.some(r => wanakana.toHiragana(r.reading) === inputHiragana)
+  const matches = acceptedReadings.some(r => normalizeReading(r.reading) === inputHiragana)
   if (matches) return { correct: true }
 
   // Check if input matches a valid but non-accepted reading (wrong reading type)
   const wrongType = allReadings.find(
-    r => !r.accepted_answer && wanakana.toHiragana(r.reading) === inputHiragana
+    r => !r.accepted_answer && normalizeReading(r.reading) === inputHiragana
   )
   if (wrongType) {
     const expectedTypes = [...new Set(acceptedReadings.map(r => r.type).filter(Boolean))]
