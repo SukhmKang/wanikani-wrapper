@@ -27,6 +27,10 @@ function GoogleButton({ challenge, onCredential }) {
         id.initialize({
           client_id: challenge.client_id,
           nonce: challenge.nonce,
+          // Let Chrome show its own chooser when a popup would be blocked.
+          // GIS uses the popup flow on browsers without FedCM support.
+          use_fedcm_for_button: true,
+          button_auto_select: false,
           ux_mode: 'popup',
           auto_select: false,
           callback: ({ credential }) => {
