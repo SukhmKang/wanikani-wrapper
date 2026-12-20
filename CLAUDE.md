@@ -1,12 +1,14 @@
-> Historical project spec. See [README.md](README.md) for the current architecture,
-> authentication, caching, grading, sync behavior and local commands. The API now
-> requires a passcode in production. Lesson quizzes start assignments after passing
-> and never submit reviews. Use the isolated fixture for write-path tests.
+> See [README.md](README.md) for current behavior and [deploy/README.md](deploy/README.md)
+> for deployment. The historical quiz and UI spec below predates the current sync
+> queue. Passing a lesson quiz starts its assignment and never submits a review.
 
 # WaniKani Review App — Project Spec
 
 ## What we're building
-A personal WaniKani review/lesson client with better UX than the default site. React + Vite PWA frontend, FastAPI backend. Personal tool — single user, no auth layer.
+A personal WaniKani client for reviews and lessons. FastAPI verifies Google
+Sign-In and allows only the configured account ID and verified email. The
+browser uses a 30-day HttpOnly session cookie. **Devices** on the dashboard
+lists sessions and allows local and remote sign-out.
 
 ---
 
@@ -16,24 +18,28 @@ A personal WaniKani review/lesson client with better UX than the default site. R
 |---|---|
 | Frontend | React + Vite, PWA (manifest + service worker) |
 | Backend | FastAPI (Python) |
-| STT | OpenAI Whisper API |
+| STT | OpenAI transcription API |
 | Styling | Tailwind CSS |
-| Data | No local cache — fetch fresh from WaniKani API on load |
+| Data | WaniKani schedule, server-side SQLite state, browser study cache and sync queue |
 
 ---
 
-## Environment Variables
+## Local setup and checks
 
-Backend `.env`:
-```
-WANIKANI_API_KEY=...
-OPENAI_API_KEY=...
+Follow [the local instructions](README.md#run-locally). Use a separate Google
+web client authorized for `http://localhost:3000`. Supply `GOOGLE_CLIENT_ID`,
+`GOOGLE_ALLOWED_SUB`, `GOOGLE_ALLOWED_EMAIL`, `WANIKANI_API_KEY` and optional
+provider keys in a private `backend/.env`. The loopback runner sets
+`WK_ORIGIN` and uses the real WaniKani account.
+
+```sh
+.venv/bin/python run-local.py
 ```
 
-Frontend `.env`:
-```
-VITE_API_BASE_URL=http://localhost:8000
-```
+Use the [isolated browser fixture](README.md#checks) for write-path tests.
+Its **Sign in to demo** button runs against synthetic data without Google
+or provider credentials. The optional grading benchmark bills OpenRouter
+and runs outside the [daily API limits](deploy/README.md#daily-ai-limits).
 
 ---
 
@@ -63,7 +69,19 @@ VITE_API_BASE_URL=http://localhost:8000
 
 ## Backend API (FastAPI)
 
-All WaniKani calls are proxied through the backend so the API key never touches the frontend.
+The frontend uses `src/utils/api.js` to call same-origin `/api/*` paths with
+`X-WK-Request: 1`. Vercel rewrites them to the VPS. Development uses the
+Vite proxy or the single-process local runner. Keep all provider keys and
+allowlist settings on the server. The server checks the browser origin on
+writes and requires a valid session on every study route.
+
+### Sign-in
+
+- `GET /api/auth/session` checks the session or issues a Google sign-in challenge.
+- `POST /api/auth/google` validates the returned credential and creates a session.
+- `GET /api/auth/sessions` lists signed-in browsers.
+- `POST /api/auth/revoke` signs out a selected session.
+- `POST /api/auth/logout` signs out the current browser.
 
 ### Endpoints
 
@@ -104,7 +122,7 @@ Updates a study material.
 Returns all user study materials, keyed by subject_id for easy lookup.
 
 #### `POST /api/transcribe`
-Transcribes audio using OpenAI Whisper.
+Transcribes audio using OpenAI.
 - Accepts multipart form: `file` (audio blob), `language` (`ja` or `en`)
 - Returns `{ transcript: "..." }`
 
@@ -269,8 +287,7 @@ WaniKani mnemonics contain tags like `<radical>ground</radical>`, `<kanji>One</k
 
 ## Not in scope (v1)
 
-- Local caching / offline support
-- Multi-user / auth
+- Multiple users
 - Statistics dashboard
 - Extra study mode
 - Level progression view

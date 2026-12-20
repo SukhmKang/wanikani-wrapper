@@ -1,17 +1,17 @@
 """Run from backend: PYTHONPATH=. ../.venv/bin/python tests/demo.py
 
-Synthetic, loopback-only UI test fixture. Use passcode demo. Never import real credentials.
+Synthetic, loopback-only UI test fixture. Use the demo sign-in button. Never import real credentials.
 """
 import asyncio
-import hashlib
 import os
 from datetime import datetime, timedelta, timezone
+
+from unittest.mock import patch
 
 import httpx
 import uvicorn
 
-os.environ.update(APP_PASSWORD_SHA256=hashlib.sha256(b"demo").hexdigest(),
-                  WK_ORIGINS="http://127.0.0.1:3490", WANIKANI_API_KEY="fixture",
+os.environ.update(WANIKANI_API_KEY="fixture",
                   WK_CACHE_PATH=":memory:", OPENAI_API_KEY="", ANTHROPIC_API_KEY="",
                   OPENROUTER_API_KEY="", GRADING_ROUTE="off", PYTHON_DOTENV_DISABLED="1")
 import main
@@ -84,4 +84,12 @@ async def put(path, body):
 wk.get_one, wk.get_all_pages, wk.post, wk.put = get, pages, post, put
 main.grader.check = grade
 if __name__ == "__main__":
-    uvicorn.run(main.app, host="127.0.0.1", port=8490)
+    # This module is excluded from the deploy archive. No demo mode in the API.
+    class DemoAuth(main.auth.Auth):
+        async def verify(self, credential, nonce):
+            if credential != "demo":
+                raise main.HTTPException(401)
+
+    fixture = DemoAuth("http://127.0.0.1:3490", "demo", "fixture", "demo@example.com", ":memory:")
+    with patch.object(main.auth.Auth, "from_env", return_value=fixture):
+        uvicorn.run(main.app, host="127.0.0.1", port=8490)

@@ -4,10 +4,12 @@ import json
 import logging
 import os
 import time
+from typing import Annotated
 
 import httpx
 from pydantic import BaseModel, Field
 
+from ai_budget import AIBudget
 from cache_store import digest
 
 log = logging.getLogger(__name__)
@@ -55,23 +57,32 @@ async def decide(client: httpx.AsyncClient, key: str, route: str, state: dict):
     else:
         text = data["choices"][0]["message"]["content"].strip().lower().rstrip(".")
         score = {"yes": 1, "no": 0}[text]
-    return score, data.get("usage", {}).get("cost") or 0
+    return score, data.get("usage", {}).get("cost")
 
 
-async def classify(client, key, route, state):
+async def classify(client, key, route, state, *, budget=None):
     """A miss always goes to the user's manual controls, never a penalty."""
+    async def run(model):
+        # Only the standalone, explicitly billable CLI benchmark omits a budget.
+        if budget is not None:
+            day = budget.reserve_grade(openrouter=True)
+        score, cost = await decide(client, key, model, state)
+        if budget is not None:
+            budget.report_cost(day, cost)
+        return score, cost or 0
+
     if route != "auto":
-        return await decide(client, key, route, state)
-    score, cost = await decide(client, key, "jev", state)
+        return await run(route)
+    score, cost = await run("jev")
     if 0.10 < score < 0.90:
-        score, extra = await decide(client, key, "cerebras", state)
+        score, extra = await run("cerebras")
         cost += extra
     return score, cost
 
 
 class CheckMeaningBody(BaseModel):
     user_answer: str = Field(min_length=1, max_length=256)
-    accepted_meanings: list[str] = Field(max_length=64)
+    accepted_meanings: list[Annotated[str, Field(max_length=256)]] = Field(max_length=64)
     characters: str = Field(max_length=128)
     subject_type: str = Field(max_length=32)
 
@@ -83,12 +94,14 @@ class Grader:
         self.route = os.getenv("GRADING_ROUTE", "auto" if self.key else "direct")
         if self.route not in {*MODELS, "auto", "direct", "off"}:
             raise ValueError("Unknown GRADING_ROUTE")
+        self.budget = AIBudget()
         self.client = httpx.AsyncClient(timeout=1.6, limits=httpx.Limits(keepalive_expiry=90))
         self.anthropic = None
         self.version = digest([VERSION, self.route, MODELS, RULE])[:16]
         self.pending = {}
 
     async def close(self):
+        self.budget.close()
         await self.client.aclose()
         if self.anthropic:
             await self.anthropic.close()
@@ -99,6 +112,7 @@ class Grader:
                 from anthropic import AsyncAnthropic
                 self.anthropic = AsyncAnthropic(api_key=os.environ["ANTHROPIC_API_KEY"],
                                                 timeout=1.6, max_retries=0)
+            self.budget.reserve_grade(openrouter=False)
             message = await self.anthropic.messages.create(
                 model="claude-haiku-4-5-20251001", max_tokens=5,
                 system=RULE + " Reply only YES or NO.",
@@ -107,7 +121,7 @@ class Grader:
             return {"yes": True, "no": False}[message.content[0].text.strip().lower().rstrip(".")]
         if not self.key:
             raise ValueError("Missing OpenRouter key")
-        score, _ = await classify(self.client, self.key, self.route, state)
+        score, _ = await classify(self.client, self.key, self.route, state, budget=self.budget)
         return score >= 0.90
 
     async def _check_once(self, key, state):

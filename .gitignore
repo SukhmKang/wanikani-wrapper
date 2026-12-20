@@ -33,3 +33,5 @@ Thumbs.db
 
 # Local WaniKani cache
 wk-cache.sqlite3*
+wk-sessions.sqlite3*
+wk-ai-budget.sqlite3*

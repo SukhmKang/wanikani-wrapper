@@ -1,10 +1,12 @@
 import { useSyncExternalStore } from 'react'
-import { API_BASE_URL, apiFetch } from './api.js'
+import { apiFetch } from './api.js'
 import { invalidateStudyData } from './studyData.js'
 
-// Single-account client. Use the backend namespace, not the temporary login
-// token, so re-entering a passcode after a 401 doesn't orphan finished work.
-const prefix = `wk-progress-v1:${API_BASE_URL}:`
+// Keep the same storage keys *and* cross-tab locks as the previous client.
+// These are cache namespaces only. All network traffic now stays same-origin.
+const legacyBase = globalThis.location?.origin === 'https://wanikani-wrapper.vercel.app'
+  ? 'https://wk-api.sknitterinstance.com' : ''
+const prefix = `wk-progress-v1:${legacyBase}:`
 const backoff = [3000, 10000, 30000]
 const entries = new Map()
 const listeners = new Set()
@@ -136,7 +138,7 @@ async function send(key) {
     transient = response.status === 429 || response.status >= 500
     if (response.status === 401) {
       authRequired = true
-      error = 'Unlock the app to resume syncing.'
+      error = 'Sign in to resume syncing.'
     } else if (response.status === 404) {
       error = 'Could not find the sync endpoint or assignment. Check the server version and retry.'
     } else if ([409, 422].includes(response.status) && typeof result?.detail === 'string') {

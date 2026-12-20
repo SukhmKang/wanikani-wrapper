@@ -6,3 +6,4 @@ python-multipart
 openai
 pykakasi
 anthropic
+google-auth[requests]>=2.38,<3

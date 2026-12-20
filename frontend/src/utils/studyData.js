@@ -1,4 +1,4 @@
-import { apiJson, getAuthScope, setAppPassword } from './api.js'
+import { apiJson, getAuthScope } from './api.js'
 
 const SNAPSHOT_KEY = 'wk-dashboard-v1'
 const FRESH_MS = 30_000
@@ -65,18 +65,6 @@ export function readDashboard() {
   return null
 }
 
-export async function unlock(passcode) {
-  // Persist only after the server accepts the passcode. Hand off this exact
-  // response to Dashboard so unlocking only scans today's assignments once.
-  const summary = counts(await apiJson('/api/summary?defer_lessons=true', {
-    headers: { 'X-App-Password': passcode }, timeoutMs: 60_000,
-  }))
-  setAppPassword(passcode)
-  current().requests.set('summary', {
-    promise: Promise.resolve(remember(summary)), expires: Date.now() + 10_000,
-  })
-}
-
 export function getSummary({ fresh = false } = {}) {
   const state = current()
   if (fresh) {
@@ -118,6 +106,7 @@ export function invalidateStudyMaterial(subjectId) {
 }
 
 if (typeof window !== 'undefined') {
+  window.addEventListener('wk-session-ended', () => { session = undefined })
   window.addEventListener('storage', event => {
     if (event.key === SNAPSHOT_KEY && !event.newValue) clearActivity()
   })

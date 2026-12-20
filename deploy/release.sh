@@ -9,10 +9,13 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 [[ $EUID = 0 && $(uname -s) = Linux ]] || fail "Run as root on the Linux VPS"
 [[ $(dirname "$release") = "$base/releases" && -O $release ]] || fail "Unexpected release location or owner"
 [[ -f $envfile && ! -L $envfile && $(stat -c '%u:%a' "$envfile") = 0:600 ]] || fail "Expected root-owned $envfile with mode 0600"
-grep -Eq '^APP_PASSWORD_SHA256=[a-fA-F0-9]{64}$' "$envfile" || fail "Missing or malformed app passcode hash"
-grep -Eq '^WANIKANI_API_KEY=.+$' "$envfile" || fail "Missing WaniKani key"
-grep -Eq '^WK_ORIGINS=https://[^/ ]+' "$envfile" || fail "Set WK_ORIGINS"
-grep -Eq '^(WK_PRODUCTION|WK_CACHE_PATH)=' "$envfile" && fail "Leave production and cache settings in the service unit"
+grep -Eq '^WANIKANI_API_KEY=[^[:space:]]+$' "$envfile" || fail "Missing WaniKani key"
+grep -Eq '^GOOGLE_CLIENT_ID=[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$' "$envfile" || fail "Set GOOGLE_CLIENT_ID"
+grep -Eq '^GOOGLE_ALLOWED_SUB=[^[:space:]]{1,255}$' "$envfile" || fail "Set GOOGLE_ALLOWED_SUB"
+grep -Eq '^GOOGLE_ALLOWED_EMAIL=[^@[:space:]]+@[^@[:space:]]+$' "$envfile" || fail "Set GOOGLE_ALLOWED_EMAIL"
+grep -Eq '^WK_ORIGIN=https://[A-Za-z0-9.-]+(:[0-9]+)?$' "$envfile" || fail "Set WK_ORIGIN to the HTTPS frontend origin"
+grep -Eq '^[[:space:]]*(WK_PRODUCTION|WK_CACHE_PATH)[[:space:]]*=' "$envfile" && fail "Leave production and cache settings in the service unit"
+grep -Eq '^[[:space:]]*(APP_PASSWORD_SHA256|WK_ORIGINS)[[:space:]]*=' "$envfile" && fail "Remove legacy passcode and CORS settings"
 exec 9>"$base/.deploy.lock"
 flock -n 9 || fail "Another rollout is running"
 previous=$(readlink -e "$base/current" || true)
@@ -31,7 +34,7 @@ if [[ ! -f .installed ]]; then
     .venv/bin/python -m compileall -q backend
     touch .installed
 fi
-origin=$(sed -n 's/^WK_ORIGINS=\([^,]*\).*/\1/p' "$envfile")
+origin=$(sed -n 's/^WK_ORIGIN=//p' "$envfile")
 activate() {
     local target=$1
     ln -sfn "$target" "$base/next" || return 1
@@ -55,8 +58,12 @@ if activate "$release"; then
     printf 'Active release %s\nPrevious release %s\n' "$release" "${previous:-none}"
 else
     systemctl stop wanikani.service || true
-    if [[ -n $previous && $previous != "$release" ]]; then
-        activate "$previous" || fail "Rollback failed. Inspect journalctl -u wanikani.service"
+    # Never reactivate the legacy password service with a Google-only environment.
+    if [[ -n $previous && $previous != "$release" ]] && grep -q '^GOOGLE_ALLOWED_SUB=' "$previous/deploy/env.example"; then
+        if ! activate "$previous"; then
+            systemctl stop wanikani.service || true
+            fail "Rollback failed. Inspect journalctl -u wanikani.service"
+        fi
         printf 'Restored %s\n' "$previous" >&2
     fi
     fail "Release did not pass health checks. Inspect journalctl -u wanikani.service"

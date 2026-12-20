@@ -1,9 +1,9 @@
 import { test, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { apiFetch, apiJson, clearAppPassword, getAppPassword, getAuthScope, setAppPassword } from './api.js'
+import { apiFetch, apiJson, endSession, getAuthScope } from './api.js'
 import {
   getAssignments, getGradingVersion, getLevel, getSubjects, getSummary, invalidateStudyData,
-  invalidateStudyMaterial, prefetchSession, readDashboard, unlock,
+  invalidateStudyMaterial, prefetchSession, readDashboard,
 } from './studyData.js'
 
 const entries = new Map()
@@ -57,22 +57,11 @@ after(() => {
   }
 })
 
-test('unlock verifies first, shares its summary and never stores rejected passcodes', async () => {
-  let calls = 0
-  globalThis.fetch = async (url, init) => {
-    calls++
-    assert.equal(url, '/api/summary?defer_lessons=true')
-    assert.equal(getAppPassword(), '')
-    return init.headers.get('X-App-Password') === 'valid' ? json(summary) : json({}, 401)
-  }
-  await assert.rejects(unlock('bad'), /Incorrect passcode/)
-  assert.equal(getAppPassword(), '')
-  await unlock('valid')
-  assert.equal(getAppPassword(), 'valid')
+test('ending a session hides saved counts and invalidates in-memory data', async () => {
+  globalThis.fetch = async () => json(summary)
   assert.equal((await getSummary()).reviews, 2)
-  assert.equal(calls, 2)
   assert.equal(getGradingVersion(), 'v2')
-  clearAppPassword()
+  endSession()
   assert.equal(readDashboard(), null)
   assert.equal(getGradingVersion(), null)
 })
@@ -131,7 +120,7 @@ test('static IndexedDB subjects omit personal data and merge fresh notes', async
   assert.equal(fresh.meanings[0].meaning, 'rain')
   assert.equal(fresh.study_material.meaning_note, 'new')
   assert.equal(second.subject_id, 2)
-  setAppPassword('another')
+  endSession()
   globalThis.fetch = async path => { paths.push(path); return json([subject(1)]) }
   await getSubjects([1])
   assert.doesNotMatch(paths[1], /cached_ids/)
@@ -147,19 +136,17 @@ test('incomplete and failed batches are retryable', async () => {
 })
 
 test('late 401 leaves newer login intact and hibernation is actionable', async () => {
-  setAppPassword('old')
   const old = deferred()
   globalThis.fetch = async () => old.promise
   const response = apiFetch('/api/summary?defer_lessons=true')
-  setAppPassword('new')
+  endSession()
   const scope = getAuthScope()
   old.resolve(json({}, 401))
   await response
   assert.equal(getAuthScope(), scope)
-  assert.equal(getAppPassword(), 'new')
   globalThis.fetch = async () => json({ detail: 'Your account is hibernating.' }, 403)
   await assert.rejects(getSummary(), /hibernating/)
-  assert.equal(getAppPassword(), 'new')
+  assert.equal(getAuthScope(), scope)
 })
 
 test('caller cancellation and timeout both reach fetch', async () => {

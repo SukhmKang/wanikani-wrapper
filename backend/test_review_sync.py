@@ -93,7 +93,6 @@ class SyncTests(IsolatedAsyncioTestCase):
 
 class AppSyncTests(IsolatedAsyncioTestCase):
     async def test_full_app_auth_and_nested_lesson_payload(self):
-        import hashlib
         import os
         from cache_store import Cache
         self.enterContext(patch.dict(os.environ, WK_CACHE_PATH=":memory:", GRADING_ROUTE="off"))
@@ -102,7 +101,9 @@ class AppSyncTests(IsolatedAsyncioTestCase):
         cache = Cache("test")
         self.addCleanup(cache.close)
         self.enterContext(patch.object(main, "cache", cache))
-        self.enterContext(patch.object(main, "APP_PASSWORD_SHA256", hashlib.sha256(b"demo").hexdigest()))
+        auth = main.auth.Auth("http://test", "client", "owner", "me@example.com", ":memory:")
+        self.addCleanup(auth.db.close)
+        self.enterContext(patch.object(main.app.state, "auth", auth, create=True))
         now = datetime.now(timezone.utc) - timedelta(seconds=1)
         key = "lessons:" + now.date().isoformat()
         cache.put(key, {"ids": [], "at": now.timestamp()}, 60)
@@ -113,11 +114,14 @@ class AppSyncTests(IsolatedAsyncioTestCase):
             "mode": "lessons", "assignment_id": 42, "subject_id": 93, "srs_stage": 0,
             "completed_at": now.isoformat(), "unlocked_at": (now - timedelta(hours=1)).isoformat(),
         }
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test",
+                                     headers={"X-WK-Request": "1", "Origin": "http://test"}) as client:
             locked = await client.post("/api/progress", json=lesson)
             self.assertEqual(locked.status_code, 401)
             put.assert_not_awaited()
-            saved = await client.post("/api/progress", json=lesson, headers={"X-App-Password": "demo"})
+            token, _ = auth.create("test")
+            client.cookies.set(auth.session_cookie, token)
+            saved = await client.post("/api/progress", json=lesson)
             self.assertEqual(saved.json(), {"status": "saved"})
         put.assert_awaited_once_with("/assignments/42/start", {"assignment": {"started_at": now.isoformat()}})
         post.assert_not_awaited()

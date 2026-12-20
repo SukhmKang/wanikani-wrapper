@@ -156,6 +156,7 @@ export default function QuizCard({
 
     try {
       const res = await apiFetch('/api/transcribe', { method: 'POST', body: formData, signal: transcript.current.signal })
+      if (res.status === 429) throw new Error('Voice limit reached. You can still type your answer.')
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const data = await res.json()
       if (generation.current === attempt && data.transcript) {

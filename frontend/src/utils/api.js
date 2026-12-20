@@ -1,12 +1,10 @@
-import { createTransport } from './transport.js'
+// A random browser-local namespace for study caches, never a credential.
+const SCOPE = 'wk-login-id'
 
-const PASSWORD = 'wk-app-password'
-const SESSION = 'wk-login-id'
-export const API_BASE_URL = (import.meta.env?.VITE_API_BASE_URL || '').replace(/\/+$/, '')
+// Remove the passcode left by earlier releases before any requests run.
+try { localStorage.removeItem('wk-app-password') } catch { /* storage optional */ }
 
-const request = createTransport(API_BASE_URL, globalThis.location?.origin)
-
-// Support restricted storage contexts without treating a failed write as a login.
+// Private browsing can disable storage.
 const volatile = new Map()
 function read(key) {
   if (volatile.has(key)) return volatile.get(key)
@@ -23,45 +21,37 @@ function write(key, value) {
   }
 }
 
-export function getAppPassword() {
-  return read(PASSWORD) || ''
-}
-
-function sessionId() {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)),
-    value => value.toString(16).padStart(2, '0')).join('')
-}
-
 export function getAuthScope() {
-  // A random namespace also works for sessions created by the old client.
-  let id = read(SESSION)
+  let id = read(SCOPE)
   if (!id) {
-    id = sessionId()
-    write(SESSION, id)
+    id = crypto.randomUUID()
+    write(SCOPE, id)
   }
-  return `${API_BASE_URL}:${id}`
+  return id
 }
 
-export function setAppPassword(password) {
-  if (password !== getAppPassword()) write(SESSION, sessionId())
-  write(PASSWORD, password)
+export function clearStudyScope() {
+  // Deliberately keep completed, unsynced work on this device.
+  write(SCOPE, null)
+  write('wk-dashboard-v1', null)
 }
 
-export function clearAppPassword() {
-  write(PASSWORD, null)
-  write(SESSION, null)
-  window.dispatchEvent(new Event('app-auth-required'))
+export function endSession() {
+  clearStudyScope()
+  window.dispatchEvent(new Event('wk-session-ended'))
 }
 
 export function onAuthRequired(lock) {
   function onStorage(event) {
-    if (event.key === PASSWORD || event.key === null) lock()
+    if (event.key === null || (event.key === SCOPE && !event.newValue)) {
+      window.dispatchEvent(new Event('wk-session-ended'))
+    }
   }
   window.addEventListener('storage', onStorage)
-  window.addEventListener('app-auth-required', lock)
+  window.addEventListener('wk-session-ended', lock)
   return () => {
     window.removeEventListener('storage', onStorage)
-    window.removeEventListener('app-auth-required', lock)
+    window.removeEventListener('wk-session-ended', lock)
   }
 }
 
@@ -86,17 +76,27 @@ function requestSignal(signal, timeoutMs) {
 
 export async function apiFetch(path, options = {}) {
   const { timeoutMs = 20000, signal, ...init } = options
-  const password = getAppPassword()
+  if (!path.startsWith('/api/')) throw new Error('Invalid API path')
+  const check = path === '/api/auth/session'
+  const scope = check ? read(SCOPE) : path !== '/api/auth/google' && getAuthScope()
   const headers = new Headers(init.headers)
-  if (password && !headers.has('X-App-Password')) headers.set('X-App-Password', password)
+  headers.set('X-WK-Request', '1')
 
-  const response = await request(path, {
+  const response = await fetch(path, {
     ...init, headers, signal: requestSignal(signal, timeoutMs),
+    credentials: 'same-origin', mode: 'same-origin', cache: 'no-store', redirect: 'error',
   })
   // A delayed response from a previous login must not clear the new session.
-  if (response.status === 401 && password && password === getAppPassword() &&
-      headers.get('X-App-Password') === password) clearAppPassword()
+  const denied = response.status === 401 || (check && response.status === 403)
+  if (denied && scope && scope === read(SCOPE)) endSession()
   return response
+}
+
+export function postJson(path, body = {}) {
+  return apiJson(path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
 }
 
 export async function apiJson(path, options) {
@@ -110,16 +110,21 @@ export async function apiJson(path, options) {
     if (error instanceof SyntaxError) throw new Error('The server returned an unexpected response.')
     throw new Error('Could not connect. Check your connection and try again.')
   }
+  if (path === '/api/auth/google') {
+    if (response.status === 403) throw new Error('This account does not have access. Choose the authorized Google account.')
+    if ([400, 401, 422].includes(response.status)) throw new Error('Google sign-in expired or could not be verified. Try again.')
+  }
   if (response.status === 403) {
+    if (path.startsWith('/api/auth/')) throw new Error('Open the app at its authorized address and try again.')
     const body = await response.json().catch(() => null)
     if (typeof body?.detail === 'string' && /hibernat/i.test(body.detail)) {
       throw new Error(body.detail)
     }
   }
   const messages = {
-    401: 'Incorrect passcode',
+    401: 'Please sign in again.',
     403: 'WaniKani denied access. Sign in at wanikani.com to check your account, then retry.',
-    429: 'WaniKani is busy. Wait a moment and try again.',
+    429: 'The server is busy. Wait a moment and try again.',
   }
   throw new Error(messages[response.status] || `Could not load data (HTTP ${response.status}).`)
 }

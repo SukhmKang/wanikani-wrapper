@@ -15,16 +15,18 @@ export default function App() {
     return () => clearTimeout(timer)
   }, [])
   return (
-    <AuthGate>
-      <SyncStatus />
-      <Suspense fallback={<p role="status" className="text-center mt-24 text-gray-400">Opening session…</p>}>
-        <Routes>
-          <Route path="/" element={<Dashboard />} />
-          <Route path="/reviews" element={<QuizPage key="reviews" mode="reviews" />} />
-          <Route path="/lessons" element={<QuizPage key="lessons" mode="lessons" />} />
-        </Routes>
-      </Suspense>
-      <ToastContainer />
-    </AuthGate>
+    <AuthGate>{session => (
+      <>
+        <SyncStatus />
+        <Suspense fallback={<p role="status" className="text-center mt-24 text-gray-400">Opening session…</p>}>
+          <Routes>
+            <Route path="/" element={<Dashboard email={session.email} />} />
+            <Route path="/reviews" element={<QuizPage key="reviews" mode="reviews" />} />
+            <Route path="/lessons" element={<QuizPage key="lessons" mode="lessons" />} />
+          </Routes>
+        </Suspense>
+        <ToastContainer />
+      </>
+    )}</AuthGate>
   )
 }

@@ -1,6 +1,5 @@
 """Read and grading regressions. All external calls are replaced with fixtures."""
 import asyncio
-import hashlib
 import json
 import os
 import tempfile
@@ -28,10 +27,13 @@ class ReadTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(main, "cache", self.cache))
         self.get = self.enterContext(patch.object(wk, "get_one"))
         self.pages = self.enterContext(patch.object(wk, "get_all_pages"))
-        self.enterContext(patch.object(main, "APP_PASSWORD_SHA256", hashlib.sha256(b"test").hexdigest()))
+        auth = main.auth.Auth("http://test", "client", "owner", "me@example.com", ":memory:")
+        self.addCleanup(auth.db.close)
+        self.enterContext(patch.object(main.app.state, "auth", auth, create=True))
+        token, _ = auth.create("test")
         self.client = await self.enterAsyncContext(httpx.AsyncClient(
             transport=httpx.ASGITransport(app=main.app), base_url="http://test",
-            headers={"X-App-Password": "test", "Origin": "https://wanikani-wrapper.vercel.app"}))
+            headers={"X-WK-Request": "1", "Origin": "http://test"}, cookies={auth.session_cookie: token}))
 
     async def test_cold_lesson_scan_does_not_block_reviews(self):
         bucket = {"available_at": "2018-02-10T01:00:00Z", "subject_ids": [1, 2]}
@@ -86,11 +88,11 @@ class ReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(third), {"study_material", "subject_id"})
         self.assertEqual(sum(url.endswith("/subjects") for url in calls), 1)
 
-    async def test_upstream_errors_do_not_clear_passcode(self):
+    async def test_upstream_errors_do_not_expire_session(self):
         url = "/api/summary"
-        denied = await self.client.get(url, headers={"X-App-Password": "wrong"})
+        denied = await self.client.get(url, headers={"Cookie": ""})
         self.assertEqual(denied.status_code, 401)
-        self.assertIn("access-control-allow-origin", denied.headers)
+        self.assertNotIn("access-control-allow-origin", denied.headers)
         for code, expected in [(401, 502), (403, 403)]:
             request = httpx.Request("GET", "https://example.org")
             self.get.side_effect = httpx.HTTPStatusError("error", request=request,

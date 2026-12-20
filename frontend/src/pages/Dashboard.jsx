@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import Devices from '../components/Devices.jsx'
 import { useSyncQueue } from '../utils/reviewSync.js'
 import { getAssignments, getLevel, getSummary, prefetchSession, readDashboard } from '../utils/studyData.js'
 
@@ -51,7 +52,7 @@ function StudyCard({ mode, count, next }) {
   )
 }
 
-export default function Dashboard() {
+export default function Dashboard({ email }) {
   const [summary, setSummary] = useState(readDashboard)
   const [level, setLevel] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -147,16 +148,19 @@ export default function Dashboard() {
             {error}
           </div>
         )}
-        <button
-          onClick={() => load(true)}
-          disabled={loading}
-          className="w-full mt-3 py-3 text-gray-400 enabled:hover:text-white text-sm transition-colors flex items-center justify-center gap-2"
-        >
-          <svg aria-hidden="true" className={`w-4 h-4 ${loading ? 'motion-safe:animate-spin' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-          </svg>
-          <span role="status">{loading ? (summary ? 'Updating counts…' : 'Loading dashboard…') : error ? 'Retry' : 'Refresh'}</span>
-        </button>
+        <footer className="flex items-center justify-between gap-2 mt-3">
+          <button
+            onClick={() => load(true)}
+            disabled={loading}
+            className="px-2 py-3 text-gray-400 enabled:hover:text-white text-sm transition-colors flex items-center justify-center gap-2"
+          >
+            <svg aria-hidden="true" className={`w-4 h-4 ${loading ? 'motion-safe:animate-spin' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+            <span role="status">{loading ? (summary ? 'Updating counts…' : 'Loading dashboard…') : error ? 'Retry' : 'Refresh'}</span>
+          </button>
+          <Devices email={email} />
+        </footer>
       </div>
     </main>
   )

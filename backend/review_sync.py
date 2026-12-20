@@ -101,7 +101,7 @@ def sync_router(start_assignment) -> APIRouter:
             try:
                 return await _save(item, start_assignment)
             except httpx.HTTPStatusError as exc:
-                # Keep an upstream token failure distinct from an app passcode failure.
+                # Keep an upstream token failure distinct from an expired app session.
                 status = exc.response.status_code
                 raise HTTPException(502 if status == 401 else status,
                                     "WaniKani could not confirm this result.") from exc

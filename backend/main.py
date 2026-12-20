@@ -1,9 +1,6 @@
 import asyncio
-import hashlib
-import hmac
 import logging
 import os
-import re
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -11,10 +8,12 @@ from datetime import datetime, timezone
 import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+import auth
 import grading
 import study
 import wanikani as wk
@@ -30,16 +29,17 @@ cache = Cache(wk.API_KEY)
 grader = grading.Grader(cache)
 level_lock = asyncio.Lock()
 MAX_DAILY_LESSONS = 20
-APP_PASSWORD_SHA256 = os.getenv("APP_PASSWORD_SHA256", "").strip().lower()
 voice_client = None
 _kakasi = None
 
 
 @asynccontextmanager
 async def lifespan(app):
+    app.state.auth = auth.Auth.from_env()
     try:
         yield
     finally:
+        app.state.auth.db.close()
         await grader.close()
         await wk.close_client()
         if voice_client:
@@ -47,9 +47,8 @@ async def lifespan(app):
         cache.close()
 
 
-app = FastAPI(title="WaniKani Review App", lifespan=lifespan)
-if os.getenv("WK_PRODUCTION") == "1" and (not re.fullmatch("[a-f0-9]{64}", APP_PASSWORD_SHA256) or not wk.API_KEY):
-    raise RuntimeError("Production requires a passcode hash and WaniKani key")
+app = FastAPI(title="WaniKani Review App", lifespan=lifespan, openapi_url=None)
+app.include_router(auth.router)
 
 
 @app.get("/healthz")
@@ -57,27 +56,25 @@ async def health():
     return {"ok": True}
 
 
-def _authorized(request: Request) -> bool:
-    if not APP_PASSWORD_SHA256:
-        return True
-
-    supplied = request.headers.get("x-app-password", "")
-    if not supplied:
-        return False
-
-    provided = hashlib.sha256(supplied.encode("utf-8")).hexdigest()
-    return hmac.compare_digest(provided, APP_PASSWORD_SHA256)
-
-
 @app.middleware("http")
 async def authenticate(request: Request, call_next):
-    if request.url.path.startswith("/api/") and not _authorized(request):
-        return JSONResponse({"detail": "Incorrect passcode"}, status_code=401)
     start = time.perf_counter()
-    response = await call_next(request)
+    response = None
+    if request.scope["path"].startswith("/api/"):
+        response = app.state.auth.guard(request)
+    if response is None:
+        response = await call_next(request)
     response.headers["Server-Timing"] = f"app;dur={(time.perf_counter()-start)*1000:.1f}"
-    response.headers["Cache-Control"] = "no-store"
+    response.headers["Cache-Control"] = "private, no-store"
     return response
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_input(request, exc):
+    if request.scope["path"].startswith("/api/auth/"):
+        # FastAPI's default 422 body includes rejected input, possibly an ID token.
+        return JSONResponse({"detail": "Invalid sign-in request"}, status_code=422)
+    return await request_validation_exception_handler(request, exc)
 
 
 @app.exception_handler(httpx.HTTPStatusError)
@@ -94,18 +91,6 @@ async def upstream_error(request, exc):
 @app.exception_handler(httpx.RequestError)
 async def unavailable(request, exc):
     return JSONResponse({"detail": "WaniKani is unavailable. Please retry."}, status_code=503)
-
-
-# Keep CORS outside the passcode middleware so browsers can read 401s.
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[origin.strip() for origin in os.getenv(
-        "WK_ORIGINS", "https://wanikani-wrapper.vercel.app,http://localhost:3000,http://127.0.0.1:3000"
-    ).split(",")],
-    allow_methods=["GET", "POST", "PUT"],
-    allow_headers=["Content-Type", "X-App-Password"],
-    max_age=3600,
-)
 
 
 class ReviewBody(BaseModel):
@@ -333,10 +318,14 @@ async def transcribe(
 
         if voice_client is None:
             voice_client = AsyncOpenAI(api_key=openai_api_key, max_retries=0, timeout=15)
-        audio_bytes = await file.read(10_000_001)
-        if len(audio_bytes) > 10_000_000:
+        audio_bytes = await file.read(1_000_001)
+        if len(audio_bytes) > 1_000_000:
             raise HTTPException(413, "Please use a shorter recording.")
 
+        if not audio_bytes:
+            raise HTTPException(400, "Recording is empty.")
+        if not grader.budget.reserve_voice():
+            raise HTTPException(429, "Daily transcription limit reached or unavailable. Try typing instead.")
         transcription = await voice_client.audio.transcriptions.create(
             model="gpt-4o-transcribe",
             file=(file.filename or "audio.webm", audio_bytes, file.content_type or "audio/webm"),
@@ -359,4 +348,4 @@ async def transcribe(
 if __name__ == '__main__':
     import uvicorn
     port = int(os.getenv('PORT', 8000))
-    uvicorn.run('main:app', host='0.0.0.0', port=port)
+    uvicorn.run('main:app', host='127.0.0.1', port=port)

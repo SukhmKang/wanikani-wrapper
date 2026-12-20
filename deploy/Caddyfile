@@ -11,6 +11,9 @@ wk-api.example.com {
 
 	@api path /healthz /api/*
 	handle @api {
+		request_body {
+			max_size 1100000
+		}
 		reverse_proxy 127.0.0.1:18128
 	}
 	handle {

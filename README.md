@@ -4,6 +4,16 @@ A single-account React PWA and FastAPI service. WaniKani owns the schedule.
 The server stores reusable study data in SQLite. The browser keeps temporary
 dashboard counts, static subjects, answer decisions and pending progress.
 
+## Sign-in and devices
+
+Only the configured Google account can sign in. The server verifies the
+Google credential, checks the account ID and verified email, and issues a
+30-day session in an HttpOnly cookie. The dashboard opens after the browser
+confirms the session with the server. Use **Devices** on the dashboard to
+sign out here or revoke another browser's session. Revocation blocks its next
+API request. Pending results saved on that device can sync when you sign back
+in there. Keep the tab open until any results held only in memory sync.
+
 ## Run locally
 
 Use Python 3.11 and Node 20 or newer. On a fresh checkout, create the virtual
@@ -15,19 +25,23 @@ python3.11 -m venv .venv
 (cd frontend && npm ci)
 ```
 
-Use the environment or a private `backend/.env` for `WANIKANI_API_KEY`,
-`APP_PASSWORD_SHA256`, `OPENROUTER_API_KEY` and optional `OPENAI_API_KEY`
-for speech. See [deployment instructions](deploy/README.md) for the passcode
-digest. Keep these values out of the frontend and Git.
+Create a separate [Google web client](deploy/README.md#register-the-web-app)
+for local development. Authorize `http://localhost:3000` as a JavaScript
+origin. Set `GOOGLE_CLIENT_ID`, `GOOGLE_ALLOWED_SUB`, `GOOGLE_ALLOWED_EMAIL`
+and `WANIKANI_API_KEY` in the environment or a private `backend/.env`.
+Add `OPENROUTER_API_KEY` for alternate meanings and `OPENAI_API_KEY` for
+speech if needed. Keep API keys out of Git and the frontend. For a demo
+without real accounts or keys, use the [browser fixture](#checks).
 
 ```sh
 .venv/bin/python run-local.py
 ```
 
-Open [the local app](http://127.0.0.1:3000) and unlock with your app passcode.
-This build connects to the configured **real account**. Completing an item
-submits progress to WaniKani. Stop the server with Ctrl+C. Finish syncing
-before changing the API URL or clearing browser storage.
+The runner binds to loopback and sets `WK_ORIGIN`. Open
+[the local app](http://localhost:3000) and sign in with Google. This build
+connects to the configured **real account**. Completing an item submits
+progress to WaniKani. Finish syncing before stopping with Ctrl+C or
+clearing browser storage.
 
 ## Review behavior
 
@@ -65,6 +79,11 @@ alternative answers entirely manual. The client and server reuse positive
 decisions for seven days and negative decisions for an hour. The version
 fingerprint changes with the rule and model configuration.
 
+[Daily AI limits](deploy/README.md#daily-ai-limits) default to 500 grader calls,
+50 transcriptions and an estimated US$1 OpenRouter budget per server.
+The budget can be exceeded because final costs arrive after each request.
+Limits reset at midnight UTC. Manual review remains available.
+
 ## Checks
 
 ```sh
@@ -72,18 +91,19 @@ fingerprint changes with the rule and model configuration.
 (cd frontend && npm test && npm run build)
 ```
 
-The tests use mocked services. For a separate browser fixture run these
-in two terminals, then use [the fixture](http://127.0.0.1:3490) with passcode
-`demo`. The first review write simulates a disconnect. Use `slow` to exercise
-the grading timeout or `betterment` for an accepted synonym.
+The tests use mocked services. For an isolated browser fixture run these
+in two terminals, then open [the fixture](http://127.0.0.1:3490) and select
+**Sign in to demo**. The first review write simulates a disconnect. Use
+`slow` to exercise the grading timeout or `betterment` for an accepted synonym.
 
 ```sh
 (cd backend && PYTHONPATH=. ../.venv/bin/python tests/demo.py)
-(cd frontend && VITE_API_BASE_URL=http://127.0.0.1:8490 npm run dev -- --host 127.0.0.1 --port 3490 --strictPort)
+(cd frontend && WK_API_PROXY=http://127.0.0.1:8490 npm run dev -- --host 127.0.0.1 --port 3490 --strictPort)
 ```
 
 The optional benchmark **bills OpenRouter**. It uses hand-labeled synthetic
-pairs and bypasses caches. Run 200 decisions with the following command.
+pairs and bypasses caches and the server's daily limits. Run 200 decisions
+with the following command.
 
 ```sh
 (cd backend && ../.venv/bin/python benchmark.py --pairs 100 --routes auto)
@@ -96,15 +116,9 @@ vocabulary. Cold connections, device latency and VPS geography can differ.
 
 ## Production
 
-Install the [backend first](deploy/README.md) and verify the API and CORS.
-Set `VITE_API_BASE_URL` on the Vercel frontend to the HTTPS API origin and
-rebuild. The browser validates assignment timestamps before studying. Keep
-one backend worker so the WaniKani rate limiter is shared. The local runner
-is for loopback use only.
-
-The live site connects directly to the VPS. If the browser cannot reach
-the API hostname, it can use the site's same-origin Vercel rewrite to the
-same VPS for five minutes. Only GET requests are immediately retried.
-The sync queue still reconciles uncertain writes. When changing domains,
-keep the production origins in `frontend/src/utils/transport.js` and the
-destination in `frontend/vercel.json` aligned with the Vite setting.
+Follow the [deployment guide](deploy/README.md) to register the production
+Google client, deploy the VPS backend and verify the matching Vercel app.
+The browser uses same-origin `/api/*` requests. The rewrite in
+`frontend/vercel.json` forwards them to the HTTPS backend. Keep `WK_ORIGIN`
+and the Google client's authorized JavaScript origin set to the exact
+frontend origin. Keep one backend worker so rate limits are shared.

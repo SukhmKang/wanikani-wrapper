@@ -1,10 +1,25 @@
 # Deploy the study API on a VPS
 
-The Vercel frontend calls a dedicated HTTPS hostname. Caddy forwards only
-`/api/*` and `/healthz` to Uvicorn on `127.0.0.1:18128`. One worker shares
-the WaniKani rate limiter and assignment locks. systemd runs it as
-`wanikani` with private, persistent state in `/var/lib/wanikani`.
-The service stays running between study sessions.
+The browser calls `/api/*` on the Vercel app's own origin. Vercel rewrites
+these requests to the VPS, where Caddy forwards only `/api/*` and `/healthz`
+to Uvicorn on `127.0.0.1:18128`. One worker shares the rate limiter and
+assignment locks. systemd runs it as `wanikani` with private, persistent
+state in `/var/lib/wanikani`. Keep the state directory across releases.
+
+## Register the web app
+
+Create a [Google Identity Services web client](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid)
+for the app. Under **Authorized JavaScript origins** enter the exact frontend
+origin, e.g. `https://wanikani-wrapper.vercel.app`. The popup returns a
+credential to the page, so no redirect URI or client secret is needed.
+Use a separate client for local development. Keep testing access restricted
+to the owner when using a test audience.
+
+Record the web client ID and the owner's verified email and
+[Google subject ID](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token)
+(`sub`) from a trusted Google account profile. Never use a value supplied
+by an unverified sign-in attempt. The backend checks the allowlist even if
+Google lets other accounts choose the app.
 
 ## Prepare a release
 
@@ -40,20 +55,35 @@ sudo test -e /etc/wanikani.env || sudo install -m 0600 -o root -g root "$release
 sudoedit /etc/wanikani.env
 ```
 
-Keep the file root-only. Fill in the WaniKani and OpenRouter keys and the app
-passcode digest from the current service. If needed, generate the digest with
-the following command on a private terminal. Enter the app passcode at the
-prompt. Only the digest is printed.
+Use plain `KEY=value` lines and keep the file root-only. Set `GOOGLE_CLIENT_ID`,
+`GOOGLE_ALLOWED_SUB`, `GOOGLE_ALLOWED_EMAIL` and `WK_ORIGIN` as above. Remove
+`APP_PASSWORD_SHA256` and `WK_ORIGINS` when migrating. Keep `WANIKANI_API_KEY`
+and the provider keys on the server. The unit sets the production flag
+and cache path automatically. Restart the service after any configuration
+change. Finish syncing existing reviews before switching versions.
 
-```sh
-python3 -c 'import getpass, hashlib; print(hashlib.sha256(getpass.getpass("App passcode: ").strip().encode()).hexdigest())'
-```
+## Daily AI limits
 
-Use plain `KEY=value` lines. The unit sets the production flag and cache
-path automatically. Voice needs `OPENAI_API_KEY`. Only direct Claude grading
-needs `ANTHROPIC_API_KEY`. Set `WK_ORIGINS` to the exact Vercel frontend
-origin. List additional trusted origins separated by commas without spaces.
-The first origin is used for service checks. Keep all API keys on the server.
+Use nonnegative integers in the environment file. The API shares the
+limits across all sessions, resets them at midnight UTC and disables the
+corresponding calls when a value is zero.
+
+| Setting | Default | What counts |
+|---|---:|---|
+| `WK_DAILY_GRADING_CALLS` | 500 | Each provider request, including second opinions and direct Claude calls |
+| `WK_DAILY_VOICE_CALLS` | 50 | Each transcription request |
+| `WK_DAILY_OPENROUTER_CENTS` | 100 | Estimated OpenRouter spend in US cents |
+
+Local answers and cache hits are free. OpenRouter requests reserve one
+cent each. The app replaces the reservation with the reported cost when
+available. Timeouts and missing costs leave the reservation in place. A
+request can cost more than its reservation, so the invoice can exceed the
+budget. Direct Claude and voice requests have only call limits. The standalone
+benchmark bypasses the API limits.
+
+Keep `wk-ai-budget.sqlite3` alongside the configured cache database across
+deployments. If the API cannot reserve usage in SQLite, it blocks paid
+calls. Manual grading and typed answers remain available.
 
 ## Launch and verify
 
@@ -61,15 +91,14 @@ The first origin is used for service checks. Keep all API keys on the server.
 sudo bash "$release/deploy/release.sh"
 sudo systemctl status wanikani.service
 sudo systemd-analyze verify /etc/systemd/system/wanikani.service
-python3 "$release/deploy/check.py" --authenticated
+python3 "$release/deploy/check.py"
 ```
 
 The release script builds its own virtual environment, switches the current
-symlink, restarts only the study API, and verifies health, denied access
-without a passcode and a browser preflight. Failed startup or health checks
-trigger recovery of the previous release when one exists. For diagnostics
-use `sudo journalctl -u wanikani.service -n 60 --no-pager`. The optional
-authenticated check reads summary and level without submitting progress.
+symlink, restarts only the study API and verifies health, anonymous access
+denial, the Google challenge cookie and rejection of cross-origin sign-in.
+The checks need no credentials. For diagnostics use
+`sudo journalctl -u wanikani.service -n 60 --no-pager`.
 
 ## Publish the API
 
@@ -89,21 +118,34 @@ Validate the combined configuration before reloading Caddy.
 
 ```sh
 sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy
-python3 "$release/deploy/check.py" https://wk-api.example.com --authenticated
+python3 "$release/deploy/check.py" https://wk-api.example.com
 ```
 
-Before switching traffic, use a trusted preview origin in `WK_ORIGINS` and a
-preview build with `VITE_API_BASE_URL=https://wk-api.example.com`. Confirm
-unlock, dashboard, review prefetch and the first card, then go back without
-submitting an answer. For production set the same Vite variable and rebuild
-the matching frontend. Verify via the live browser and check a fresh load
-after the service worker updates. Keep Render available until production
-has been verified. Restart the study API after changing its environment file.
+## Publish and check the frontend
+
+Check that the `/api/:path*` rewrite in `frontend/vercel.json` targets the
+correct HTTPS API hostname. Deploy the matching frontend to Vercel. Never
+cache API responses or strip `Cookie`, `Set-Cookie`, `Origin` or
+`X-WK-Request` at the proxy. Browser API calls must stay on the frontend
+origin. Cross-origin calls and arbitrary preview domains are unsupported.
+
+```sh
+python3 deploy/check.py https://wanikani-wrapper.vercel.app
+```
+
+For another frontend domain, pass `--origin` with that exact origin on all
+checks. In the production browser sign in, confirm the dashboard and reload
+after the service worker updates. Sign in on a second device, revoke it from
+the first, then confirm the second is asked to sign in on its next request.
+Check logout and sign back in. No review submission is needed. After
+verifying production, suspend the old Render service so the legacy
+password endpoint cannot still reach the same account.
 
 ## Roll back
 
-Run `sudo bash /opt/wanikani/releases/PREVIOUS_ID/deploy/release.sh` to
-reactivate a known-good VPS release. Its virtual environment is retained.
-If reverting the initial migration, restore the previous Vercel deployment
-and its Render URL together. Check for unsynced progress before changing
-API versions. Preserve browser data and the VPS state directory.
+On failure the script tries to restore a previous Google-enabled release.
+If none is available it leaves the service stopped. Correct the configuration
+or release and rerun the script. To roll back manually, run
+`sudo bash /opt/wanikani/releases/PREVIOUS_ID/deploy/release.sh` for a
+known-good Google-enabled release and restore its matching frontend.
+Keep browser data and VPS state. Never roll back to the passcode service.

@@ -168,3 +168,28 @@ test('a 200 response with invalid JSON is never treated as a successful sync', a
   assert.ok(JSON.parse(stored()[0][1]).error)
   stop()
 })
+
+test('legacy production queue and lock names survive the move to a same-origin API', async t => {
+  const { requests, stored } = browser(t, saved)
+  const old = Object.getOwnPropertyDescriptor(globalThis, 'location')
+  Object.defineProperty(globalThis, 'location', { configurable: true, value: { origin: 'https://wanikani-wrapper.vercel.app' } })
+  t.after(() => {
+    if (old) Object.defineProperty(globalThis, 'location', old)
+    else delete globalThis.location
+  })
+  const key = 'wk-progress-v1:https://wk-api.sknitterinstance.com:reviews:10'
+  const body = { mode: 'reviews', assignment_id: 10, subject_id: 50, available_at: assignment.available_at, srs_stage: 3 }
+  localStorage.setItem(key, JSON.stringify({ key, body, attempts: 1, next: 0 }))
+  const lock = t.mock.fn((name, send) => send())
+  navigator.locks = { request: lock }
+  const sync = await queue()
+  assert.deepEqual([...sync.pendingReviewIds()], [10])
+  assert.equal(requests.length, 0)
+  const stop = sync.startSync()
+  sync.submitReview(assignment, 1, 1)
+  await tick()
+  assert.equal(lock.mock.calls[0].arguments[0], key)
+  assert.deepEqual(requests, [{ ...body, retry: true }])
+  assert.equal(stored().length, 0)
+  stop()
+})
