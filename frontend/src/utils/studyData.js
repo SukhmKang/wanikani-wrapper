@@ -175,8 +175,12 @@ async function readSubjects(ids, scope) {
     request.onerror = () => reject(request.error)
     request.onsuccess = () => {
       const saved = request.result
+      // Refresh only cards cached before the mnemonic for 綺 was added.
+      const missingMnemonic = saved?.data?.characters?.includes('綺') &&
+        !saved.data.kanji_mnemonics?.some(entry => entry.kanji === '綺')
       if (saved?.scope === scope && saved.expires > Date.now() &&
-          saved.data?.subject_id === id && Array.isArray(saved.data.meanings)) hits.set(id, saved.data)
+          saved.data?.subject_id === id && Array.isArray(saved.data.meanings) &&
+          !missingMnemonic) hits.set(id, saved.data)
       resolve()
     }
   })))

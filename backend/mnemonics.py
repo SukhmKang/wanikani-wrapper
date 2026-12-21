@@ -13,6 +13,14 @@ def load_mnemonics() -> None:
     except FileNotFoundError:
         _mnemonics = {}
 
+    # Keep personal additions separate from the generated course entries.
+    _mnemonics.setdefault("綺", {"mnemonic": (
+        "Recall the big man (大) balancing oddly atop 可 in 奇 (キ). "
+        "Tie silk threads (糸) to his outstretched fingers. "
+        "With every wobble he weaves a BEAUTIFUL deer into his kimono. "
+        "In 綺麗 (きれい), look for that deer (鹿) at the bottom of 麗."
+    )})
+
 
 def get_kanji_mnemonics(characters: str) -> list[dict]:
     """Return a mnemonic entry for each kanji character found in the string."""

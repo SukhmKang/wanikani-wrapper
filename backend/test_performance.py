@@ -88,6 +88,23 @@ class ReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(third), {"study_material", "subject_id"})
         self.assertEqual(sum(url.endswith("/subjects") for url in calls), 1)
 
+    async def test_personal_mnemonic_on_cached_kanji_and_fresh_compound(self):
+        self.cache.put("subject-v2:1479", {"subject_id": 1479, "characters": "綺",
+                                           "kanji_mnemonics": []}, 86400)
+        async def page(url, params):
+            if url.endswith("/subjects"):
+                self.assertEqual(params["ids"], "7")
+                return [{"id": 7, "object": "vocabulary", "data": {"characters": "綺麗"}}]
+            return []
+        self.pages.side_effect = page
+        response = await self.client.get("/api/subjects/batch?ids=1479,7")
+        single, compound = [row["kanji_mnemonics"] for row in response.json()]
+        self.assertEqual([entry["kanji"] for entry in single], ["綺"])
+        self.assertIn("奇 (キ)", single[0]["mnemonic"])
+        self.assertIn("BEAUTIFUL", single[0]["mnemonic"])
+        self.assertEqual([entry["kanji"] for entry in compound], ["綺", "麗"])
+        self.assertEqual(single[0], compound[0])
+
     async def test_upstream_errors_do_not_expire_session(self):
         url = "/api/summary"
         denied = await self.client.get(url, headers={"Cookie": ""})

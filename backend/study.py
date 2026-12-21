@@ -87,7 +87,6 @@ def _extract_subject_data(raw_subject: dict) -> dict:
         "reading_mnemonic": d.get("reading_mnemonic", "") or "",
         "readings": readings,
         "pronunciation_audios": pronunciation_audios,
-        "kanji_mnemonics": get_kanji_mnemonics(characters),
     }
 
 
@@ -115,6 +114,9 @@ async def _fetch_subjects_by_ids(cache, subject_ids: list[int]) -> dict[int, dic
         cache.put_many({f"subject-v2:{sid}": item for sid, item in fetched.items()}, 86400)
         subjects.update(fetched)
 
+    # The local mnemonic collection can change independently of WaniKani.
+    for item in subjects.values():
+        item["kanji_mnemonics"] = get_kanji_mnemonics(item["characters"])
     return subjects
 
 

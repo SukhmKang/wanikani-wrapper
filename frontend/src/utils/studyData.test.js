@@ -126,6 +126,30 @@ test('static IndexedDB subjects omit personal data and merge fresh notes', async
   assert.doesNotMatch(paths[1], /cached_ids/)
 })
 
+test('refreshes old 綺 and 綺麗 cards once while retaining unrelated cached subjects', async () => {
+  const entries = [{ kanji: '綺', mnemonic: 'silk' }, { kanji: '麗', mnemonic: 'deer' }]
+  const rows = ['綺', '綺麗', '麗'].map((characters, i) => ({
+    ...subject(i + 1), characters, kanji_mnemonics: entries.filter(e => characters.includes(e.kanji)),
+  }))
+  for (const row of rows) {
+    disk.set(row.subject_id, { scope: getAuthScope(), expires: Date.now() + 60000,
+      data: { ...row, kanji_mnemonics: row.kanji_mnemonics.filter(e => e.kanji !== '綺') } })
+  }
+  globalThis.fetch = async path => {
+    assert.match(path, /cached_ids=3$/)
+    return json([rows[0], rows[1], { subject_id: 3 }])
+  }
+  const ids = [1, 2, 3]
+  const cards = await getSubjects(ids)
+  assert.deepEqual(cards.map(row => row.kanji_mnemonics), [[entries[0]], entries, [entries[1]]])
+  ids.forEach(invalidateStudyMaterial)
+  globalThis.fetch = async path => {
+    assert.match(path, /cached_ids=1,2,3$/)
+    return json(ids.map(subject_id => ({ subject_id })))
+  }
+  assert.deepEqual((await getSubjects(ids))[1].kanji_mnemonics, entries)
+})
+
 test('incomplete and failed batches are retryable', async () => {
   globalThis.fetch = async () => json([subject(1)])
   await assert.rejects(getSubjects([1, 2]), /study item/)
