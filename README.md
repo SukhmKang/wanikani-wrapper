@@ -61,6 +61,34 @@ clearing browser storage.
   You can keep working through downloaded cards while disconnected. New
   sessions and unsaved study material edits require connectivity.
 
+## Stats and milestones
+
+Open **Stats & milestones** from the dashboard or go to `/stats`. The page
+defaults to Guru or above. The selector also offers started, Master or above,
+and burned. Study cards hide individual levels and stages. The WaniKani tab
+lets you explore the catalog by level, type, stage, character, meaning or reading.
+
+Library milestones measure the share of kanji appearances covered in each
+source. A character used 30 times counts 30 times. Repeats and characters
+outside WaniKani stay in the denominator. Open a row to see the most frequent
+remaining kanji for the next attainable goal and the full character grid.
+Reading compares coverage now with the entire WaniKani curriculum through
+a chosen level. Neither measure predicts comprehension or tracks pages read.
+OCR and short excerpts can skew the results. The JLPT, Jōyō and newspaper
+frequency tabs use distinct characters. See the [sources and licences](backend/data/REFERENCE.md).
+
+The authenticated `GET /api/stats` loads only when Stats opens. The first
+request assembles a compact catalog. Later requests update changed assignments
+after a minute or after study progress syncs. Catalog changes and resets are
+checked daily. Temporary failures can return the last complete snapshot with
+a warning and its timestamp.
+
+Build a private library with `.venv/bin/python tools/build_library.py`.
+The script documents the local manifest format. The manifest and computed
+counts stay out of Git. Only the counts and work titles go to the private
+API host. See [deployment](deploy/README.md#private-reading-library).
+Without a library, the WaniKani and reference views still work.
+
 ## Grading
 
 `GRADING_ROUTE=auto` is the default when OpenRouter is available. It sends

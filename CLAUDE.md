@@ -188,6 +188,8 @@ Your frontend just needs to track how many times the user got each part wrong du
 - Two big buttons: "Start Reviews", "Start Lessons"
 - Shows `next_reviews_at` if no reviews available
 
+**`/stats`** — Personal reading coverage, kanji reference grids and WaniKani items by level. See README.md.
+
 **`/reviews`** and **`/lessons`** — Quiz view (same component, different mode)
 
 ### Quiz Flow
@@ -219,7 +221,7 @@ WaniKani uses a **rotation system**: meaning and reading are quizzed separately 
 **`QuizCard`** — the main card showing:
 - Subject characters (large, centered)
 - Current question type badge: "Meaning" or "Reading"
-- SRS stage indicator
+- Study cards hide per-item levels and SRS stages
 - Answer input (text field)
 - Submit button
 - Mic button (hold to record, release to transcribe)
@@ -288,6 +290,4 @@ WaniKani mnemonics contain tags like `<radical>ground</radical>`, `<kanji>One</k
 ## Not in scope (v1)
 
 - Multiple users
-- Statistics dashboard
 - Extra study mode
-- Level progression view

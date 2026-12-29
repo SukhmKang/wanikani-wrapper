@@ -7,6 +7,7 @@ import AuthGate from './components/AuthGate.jsx'
 
 const loadQuiz = () => import('./pages/QuizPage.jsx')
 const QuizPage = lazy(loadQuiz)
+const StatsPage = lazy(() => import('./pages/StatsPage.jsx'))
 
 export default function App() {
   useEffect(() => {
@@ -18,9 +19,10 @@ export default function App() {
     <AuthGate>{session => (
       <>
         <SyncStatus />
-        <Suspense fallback={<p role="status" className="text-center mt-24 text-gray-400">Opening session…</p>}>
+        <Suspense fallback={<p role="status" className="text-center mt-24 text-gray-400">Loading…</p>}>
           <Routes>
             <Route path="/" element={<Dashboard email={session.email} />} />
+            <Route path="/stats" element={<StatsPage />} />
             <Route path="/reviews" element={<QuizPage key="reviews" mode="reviews" />} />
             <Route path="/lessons" element={<QuizPage key="lessons" mode="lessons" />} />
           </Routes>

@@ -91,8 +91,8 @@ async def _request_with_retry(client: httpx.AsyncClient, method: str, url: str, 
         return resp
 
 
-async def get_all_pages(url: str, params: dict | None = None) -> list[dict]:
-    """Fetch all pages of a paginated WaniKani collection."""
+async def get_all_pages(url: str, params: dict | None = None, *, project=None) -> list[dict]:
+    """Optionally project rows per page to avoid retaining large subject payloads."""
     results: list[dict] = []
     client = get_client()
     next_url: str | None = url
@@ -110,8 +110,11 @@ async def get_all_pages(url: str, params: dict | None = None) -> list[dict]:
             params=params,
         )
         data = resp.json()
-        results.extend(data.get("data", []))
+        rows = data.get("data", [])
+        results.extend(map(project, rows) if project else rows)
         next_url = data.get("pages", {}).get("next_url")
+        # Free large raw vocabulary pages before fetching and decoding another.
+        del rows, data, resp
         params = None
     log.info("get_all_pages fetched %d items from %s", len(results), url.replace(WANIKANI_BASE, ""))
     return results

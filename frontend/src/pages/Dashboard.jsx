@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import Devices from '../components/Devices.jsx'
 import { useSyncQueue } from '../utils/reviewSync.js'
 import { getAssignments, getLevel, getSummary, prefetchSession, readDashboard } from '../utils/studyData.js'
@@ -148,6 +148,15 @@ export default function Dashboard({ email }) {
             {error}
           </div>
         )}
+        <Link to="/stats" className="group mt-4 flex items-center gap-3 rounded-2xl bg-gray-800 px-5 sm:px-6 py-4 hover:bg-gray-700 transition-colors">
+          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6 text-pink-300" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="2">
+            <path d="M4 19V9m5 10V5m5 14v-7m5 7V3" />
+          </svg>
+          <span className="grow font-semibold">Stats &amp; milestones</span>
+          <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5 text-gray-400 group-hover:text-white" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="m9 6 6 6-6 6" />
+          </svg>
+        </Link>
         <footer className="flex items-center justify-between gap-2 mt-3">
           <button
             onClick={() => load(true)}

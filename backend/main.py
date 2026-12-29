@@ -15,6 +15,7 @@ from pydantic import BaseModel
 
 import auth
 import grading
+import stats
 import study
 import wanikani as wk
 from cache_store import Cache
@@ -190,6 +191,14 @@ async def get_subjects_batch(ids: str, cached_ids: str = "") -> list[dict]:
     return await study.subjects_batch(cache, subject_ids, cached)
 
 
+@app.get("/api/stats")
+async def get_stats() -> JSONResponse:
+    import stats_sources
+
+    data = await stats.snapshot(cache)
+    return JSONResponse({**data, "sources": stats_sources.load_sources()})
+
+
 @app.get("/api/level")
 async def get_level() -> dict:
     async with level_lock:
@@ -237,13 +246,16 @@ async def create_review(body: ReviewBody) -> dict:
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
     }
-    return await wk.post("/reviews", payload)
+    response = await wk.post("/reviews", payload)
+    stats.progress_changed()
+    return response
 
 
 @app.put("/api/assignments/{assignment_id}/start")
 async def start_assignment(assignment_id: int, started_at: str | None = None) -> dict:
     payload = {"assignment": {"started_at": started_at}} if started_at else {}
     response = await wk.put(f"/assignments/{assignment_id}/start", payload)
+    stats.progress_changed()
     await study.record_lesson(cache, assignment_id, response.get("data", {}).get("started_at") or started_at)
     return response
 

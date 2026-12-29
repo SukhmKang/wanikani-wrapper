@@ -62,6 +62,20 @@ and the provider keys on the server. The unit sets the production flag
 and cache path automatically. Restart the service after any configuration
 change. Finish syncing existing reviews before switching versions.
 
+## Private reading library
+
+The release archive includes the public kanji reference sets. The optional
+personal library lives beside the database and survives upgrades. Build
+`backend/data/library.json` locally with `tools/build_library.py` and copy
+only that file over SSH. Keep the input manifest and all original works local.
+On the server, install the counts before launching the release, or restart
+the service after changing them. For an existing installation use these
+commands on the local machine with a root SSH alias for the host.
+
+```sh
+ssh VPS_HOST 'set -eu; cd /var/lib/wanikani; umask 077; cat > library.json.new; chown wanikani:wanikani library.json.new; mv library.json.new library.json' < backend/data/library.json
+```
+
 ## Daily AI limits
 
 Use nonnegative integers in the environment file. The API shares the

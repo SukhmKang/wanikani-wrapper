@@ -16,10 +16,23 @@ os.environ.update(WANIKANI_API_KEY="fixture",
                   OPENROUTER_API_KEY="", GRADING_ROUTE="off", PYTHON_DOTENV_DISABLED="1")
 import main
 from main import wk
+from mnemonics import _mnemonics
 
 past = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
 words = {11: ("改善", "improvement", "かいぜん"), 12: ("冷蔵庫", "refrigerator", "れいぞうこ")}
 finished = set()
+
+
+def demo_catalog():
+    # Use local glyphs to exercise a complete grid. Synthetic IDs, levels
+    # and assignments are unrelated to any account.
+    for index, char in enumerate(k for k in _mnemonics if len(k) == 1):
+        yield 100 + index, "kanji", char, "Demo kanji", None, min(60, 1 + index // 39)
+    for sid, (word, meaning, reading) in words.items():
+        yield sid, "vocabulary", word, meaning, reading, 16
+    yield 13, "radical", "亠", "Lid", None, 1
+    yield 14, "kana_vocabulary", "これ", "This", None, 1
+    yield 15, "vocabulary", "日本", "Japan", "にほん", 2
 
 
 async def get(path, params=None):
@@ -37,10 +50,28 @@ async def get(path, params=None):
     raise AssertionError(path)
 
 
-async def pages(url, params=None):
+async def pages(url, params=None, *, project=None):
     if url.endswith("level_progressions"):
         await asyncio.sleep(.6)
         return [{"data": {"level": 28}}]
+    if url.endswith("assignments"):
+        stages = {11: 3 if 11 in finished else 2, 12: 1 if 12 in finished else 0}
+        rows = []
+        for sid, _, _, _, _, level in demo_catalog():
+            if level > 28 or (params and sid not in finished):
+                continue
+            data = {"subject_id": sid, "unlocked_at": past,
+                    "srs_stage": stages.get(sid, sid % 10 if level == 28 else 1 + sid % 9)}
+            if sid == 12 and sid in finished:
+                data["started_at"] = datetime.now(timezone.utc).isoformat()
+            rows.append({"id": sid, "data": data})
+        return rows
+    if url.endswith("subjects") and project:
+        return [project({"id": sid, "object": kind, "data": {
+            "characters": char, "level": level,
+            "meanings": [{"meaning": meaning, "primary": True}],
+            "readings": [{"reading": reading, "primary": True}] if reading else [],
+        }}) for sid, kind, char, meaning, reading, level in demo_catalog() if kind == params.get("types")]
     if url.endswith("subjects"):
         rows = []
         for sid in map(int, params["ids"].split(",")):

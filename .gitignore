@@ -35,3 +35,6 @@ Thumbs.db
 wk-cache.sqlite3*
 wk-sessions.sqlite3*
 wk-ai-budget.sqlite3*
+
+# Personal study library and workstation paths
+backend/data/library*.json

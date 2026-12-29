@@ -11,6 +11,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import AwareDatetime, BaseModel, Field, PositiveInt
 
+import stats
 import wanikani as wk
 
 
@@ -99,7 +100,9 @@ def sync_router(start_assignment) -> APIRouter:
     async def submit(item: Completion):
         async with locks[item.assignment_id % len(locks)]:
             try:
-                return await _save(item, start_assignment)
+                result = await _save(item, start_assignment)
+                stats.progress_changed()
+                return result
             except httpx.HTTPStatusError as exc:
                 # Keep an upstream token failure distinct from an expired app session.
                 status = exc.response.status_code

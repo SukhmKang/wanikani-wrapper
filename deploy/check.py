@@ -40,6 +40,7 @@ def verify(base, origin):
             raise RuntimeError("Health check failed")
     marker = {"X-WK-Request": "1"}
     request("/api/summary", 401, headers=marker)
+    request("/api/stats", 401, headers=marker)
     request("/api/auth/session", 403)
     data, headers = request("/api/auth/session", 200, headers=marker)
     if (data.get("authenticated") is not False or not data.get("nonce")

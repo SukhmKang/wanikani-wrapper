@@ -5,19 +5,6 @@ import { normalizeReading } from '../utils/answerCheck.js'
 import { showToast } from '../utils/toast.js'
 import { apiFetch } from '../utils/api.js'
 
-const SRS_STAGES = {
-  0: { label: 'Lesson', color: 'bg-gray-600' },
-  1: { label: 'Apprentice 1', color: 'bg-pink-700' },
-  2: { label: 'Apprentice 2', color: 'bg-pink-600' },
-  3: { label: 'Apprentice 3', color: 'bg-pink-500' },
-  4: { label: 'Apprentice 4', color: 'bg-pink-400' },
-  5: { label: 'Guru 1', color: 'bg-purple-600' },
-  6: { label: 'Guru 2', color: 'bg-purple-500' },
-  7: { label: 'Master', color: 'bg-blue-600' },
-  8: { label: 'Enlightened', color: 'bg-blue-400' },
-  9: { label: 'Burned', color: 'bg-yellow-500' },
-}
-
 const SUBJECT_COLORS = {
   radical: 'bg-sky-500',
   kanji: 'bg-pink-600',
@@ -177,7 +164,6 @@ export default function QuizCard({
   }
 
   const subjectColor = SUBJECT_COLORS[item.subject_type] || 'bg-gray-600'
-  const srsInfo = SRS_STAGES[item.srs_stage] || { label: `Stage ${item.srs_stage}`, color: 'bg-gray-600' }
   const isAnswered = answerState !== 'idle'
 
   const cardBg = answerState === 'correct'
@@ -193,11 +179,10 @@ export default function QuizCard({
   return (
     <div className={`rounded-2xl border-2 transition-colors duration-150 overflow-hidden ${cardBg}`}>
       {/* Subject header */}
-      <div className={`${subjectColor} px-5 py-3 flex items-center justify-between`}>
+      <div className={`${subjectColor} px-5 py-3`}>
         <span className="text-white/80 text-sm font-medium capitalize">
           {item.subject_type.replace('_', ' ')}
         </span>
-        <span className="text-xs font-semibold text-white">{srsInfo.label}</span>
       </div>
 
       {/* Characters */}

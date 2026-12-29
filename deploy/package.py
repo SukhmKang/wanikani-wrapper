@@ -8,7 +8,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def files():
-    for name in ("kanji_mnemonics.json", "backend/requirements.txt",
+    for name in ("backend/data/reference.json", "backend/data/REFERENCE.md",
+                 "backend/data/kanji-data.LICENSE", "kanji_mnemonics.json", "backend/requirements.txt",
                  "deploy/wanikani.service", "deploy/constraints.txt", "deploy/Caddyfile",
                  "deploy/env.example", "deploy/release.sh", "deploy/check.py"):
         yield ROOT / name

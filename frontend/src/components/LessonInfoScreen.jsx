@@ -39,7 +39,7 @@ export default function LessonInfoScreen({ item, onGotIt, batchProgress, batchSi
     <div className="bg-gray-800 rounded-2xl overflow-clip">
       <div className={`${subjectColor} px-6 py-4 flex items-center justify-between`}>
         <span className="text-white/80 text-sm font-medium capitalize">
-          {item.subject_type.replace('_', ' ')} — Level {item.level}
+          {item.subject_type.replace('_', ' ')}
         </span>
         <span className="text-white/60 text-xs">{batchProgress} / {batchSize}</span>
       </div>
