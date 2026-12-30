@@ -175,9 +175,11 @@ async function readSubjects(ids, scope) {
     request.onerror = () => reject(request.error)
     request.onsuccess = () => {
       const saved = request.result
-      // Refresh only cards cached before the mnemonic for 綺 was added.
-      const missingMnemonic = saved?.data?.characters?.includes('綺') &&
-        !saved.data.kanji_mnemonics?.some(entry => entry.kanji === '綺')
+      // Older snapshots used 励's tunnel story for 勧 and omitted 励 entirely.
+      const missingMnemonic = ['綺', '勧', '励'].some(kanji =>
+        saved?.data?.characters?.includes(kanji) &&
+        !saved.data.kanji_mnemonics?.some(entry => entry.kanji === kanji &&
+          (kanji !== '勧' || !entry.mnemonic?.includes('workers emerging'))))
       if (saved?.scope === scope && saved.expires > Date.now() &&
           saved.data?.subject_id === id && Array.isArray(saved.data.meanings) &&
           !missingMnemonic) hits.set(id, saved.data)

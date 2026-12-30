@@ -105,6 +105,19 @@ class ReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([entry["kanji"] for entry in compound], ["綺", "麗"])
         self.assertEqual(single[0], compound[0])
 
+    async def test_corrected_course_mnemonics_replace_stale_data(self):
+        self.cache.put("subject-v2:7", {"subject_id": 7, "characters": "勧誘",
+            "kanji_mnemonics": [{"kanji": "勧", "mnemonic": "workers emerging"}]}, 86400)
+        self.cache.put("subject-v2:8", {"subject_id": 8, "characters": "激励",
+            "kanji_mnemonics": []}, 86400)
+        self.pages.return_value = []
+        rows = await main.get_subjects_batch("7,8")
+        stories = {e["kanji"]: e["mnemonic"] for row in rows for e in row["kanji_mnemonics"]}
+        self.assertIn("strong recommendation", stories["勧"])
+        self.assertNotIn("workers emerging", stories["勧"])
+        self.assertIn("workers emerging", stories["励"])
+        self.assertIn("栃 2038", stories["励"])
+
     async def test_upstream_errors_do_not_expire_session(self):
         url = "/api/summary"
         denied = await self.client.get(url, headers={"Cookie": ""})

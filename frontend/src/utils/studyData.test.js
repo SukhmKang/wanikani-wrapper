@@ -223,3 +223,19 @@ test('cached checks are scoped, expire with the grading version and honor manual
   assert.ok((await check()).accepted)
   assert.equal(requests, 2)
 })
+
+test('refreshes stale 勧 and missing 励 in compounds without dropping valid cached rows', async () => {
+  const rows = ['勧誘', '激励', '勧'].map((characters, i) => ({
+    ...subject(i + 1), characters,
+    kanji_mnemonics: [i === 1 ? { kanji: '励', mnemonic: 'workers emerging' }
+      : { kanji: '勧', mnemonic: 'strong recommendation' }],
+  }))
+  rows.forEach((row, i) => disk.set(i + 1, { scope: getAuthScope(), expires: Date.now() + 60000,
+    data: { ...row, kanji_mnemonics: [[{ kanji: '勧', mnemonic: 'workers emerging' }], [], row.kanji_mnemonics][i] } }))
+  globalThis.fetch = async path => {
+    assert.match(path, /cached_ids=3$/)
+    return json([rows[0], rows[1], { subject_id: 3 }])
+  }
+  const cards = await getSubjects([1, 2, 3])
+  assert.deepEqual(cards.map(r => r.kanji_mnemonics), rows.map(r => r.kanji_mnemonics))
+})
