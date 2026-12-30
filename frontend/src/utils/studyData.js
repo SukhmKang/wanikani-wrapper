@@ -166,6 +166,10 @@ function database() {
   return opening
 }
 
+// Refresh only subjects whose textbook stories changed in the scan audit.
+const mnemonicRevision = 'kodansha-scan-1'
+const revisedKanji = new Set('万上丙並丸之乙乱乳予争五亦亭代伊伺住何使依修俵傲儲充光克党具冬冶凡処刃別制刷刺前剖剣剤副割労劾勃勝匂包区午単博占即厄参受古句可台各合否呉呑呟周咳哀員唾喪営嘆嘩囚因困園土坂坑城基堀堕報場塁填塾壊壮売壷壺夏夜大太失奇好妖媛子字存宇守定実宣家寒察寧寸将尉局居届屋屏屑展峡巳巴希帥帰常幹幻幼幽廷弁式当形征律後得御微忍志恩恵悠惧惨感憲憶懐懸戦所手折択拉拍拘招拠拳捕授排採探提握搬携搾摂摘操支放敷方旅既日旦旬易星春昨是昼暖暦曜曽未朱材枕柄染柔栓根椎構橋武歳歴殉段殻毎氏民水江汰決沈況注津洪流浜浪涙清渇渋渓測港湧湯満溝溢滅漁漆漢漬潟潰濁無然爵片牛物牽狭猟率班現理環甲畑番疎疫瘍癒相県瞬石砂硬礼祈祉祖禅禍秀科租稚稲穂穴窓窪窯笑箱箸節簿粧糞糸紙素組経継続綴緑緩練縁縄繍繰美羨羽耐背能脈腸臨致臼興舌舵芸苑茨荷菌萎落葉葬蒸蓋蔑藻虎蛇蛋蝶衡表衰衷衿裏要覇覚誕課講識貞財貢責貴買貿賂賜跡路踪輸辛辻迭追送透逓途這通逮道遞遣遭遷選郷酸采重銀銭鋭録鍛阜限陪陵陸陽隊隷雄雛雪霞霧韓頁項頓頬頭顕願風食飲飾餌首駄駒鳥鶏')
+
 async function readSubjects(ids, scope) {
   const db = await database()
   const store = db.transaction('subjects').objectStore('subjects')
@@ -175,6 +179,8 @@ async function readSubjects(ids, scope) {
     request.onerror = () => reject(request.error)
     request.onsuccess = () => {
       const saved = request.result
+      const staleCourse = saved?.mnemonicRevision !== mnemonicRevision &&
+        Array.from(saved?.data?.characters || '').some(k => revisedKanji.has(k))
       // Older snapshots used 励's tunnel story for 勧 and omitted 励 entirely.
       const missingMnemonic = ['綺', '勧', '励'].some(kanji =>
         saved?.data?.characters?.includes(kanji) &&
@@ -182,7 +188,7 @@ async function readSubjects(ids, scope) {
           (kanji !== '勧' || !entry.mnemonic?.includes('workers emerging'))))
       if (saved?.scope === scope && saved.expires > Date.now() &&
           saved.data?.subject_id === id && Array.isArray(saved.data.meanings) &&
-          !missingMnemonic) hits.set(id, saved.data)
+          !staleCourse && !missingMnemonic) hits.set(id, saved.data)
       resolve()
     }
   })))
@@ -193,7 +199,7 @@ async function writeSubjects(rows, scope) {
   const db = await database()
   const store = db.transaction('subjects', 'readwrite').objectStore('subjects')
   for (const { study_material, ...data } of rows) {
-    store.put({ scope, data, expires: Date.now() + 86_400_000 }, data.subject_id)
+    store.put({ scope, data, mnemonicRevision, expires: Date.now() + 86_400_000 }, data.subject_id)
   }
 }
 

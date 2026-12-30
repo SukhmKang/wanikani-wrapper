@@ -239,3 +239,23 @@ test('refreshes stale 勧 and missing 励 in compounds without dropping valid ca
   const cards = await getSubjects([1, 2, 3])
   assert.deepEqual(cards.map(r => r.kanji_mnemonics), rows.map(r => r.kanji_mnemonics))
 })
+
+test('refreshes scan corrections in compounds and missing stories once', async () => {
+  const rows = ['道路', '賂'].map((characters, i) => ({
+    ...subject(i + 1), characters, kanji_mnemonics: [{ kanji: characters.at(-1), mnemonic: 'fixed' }],
+  }))
+  rows.forEach((row, i) => disk.set(i + 1, { scope: getAuthScope(), expires: Date.now() + 60000,
+    data: { ...row, kanji_mnemonics: i ? [] : [{ kanji: '路', mnemonic: 'bribe' }] } }))
+  globalThis.fetch = async path => {
+    assert.doesNotMatch(path, /cached_ids/)
+    return json(rows)
+  }
+  const ids = [1, 2]
+  assert.deepEqual((await getSubjects(ids)).map(r => r.kanji_mnemonics), rows.map(r => r.kanji_mnemonics))
+  ids.forEach(invalidateStudyMaterial)
+  globalThis.fetch = async path => {
+    assert.match(path, /cached_ids=1,2$/)
+    return json(ids.map(subject_id => ({ subject_id })))
+  }
+  assert.equal((await getSubjects(ids))[0].kanji_mnemonics[0].mnemonic, 'fixed')
+})

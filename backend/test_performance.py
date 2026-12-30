@@ -118,6 +118,17 @@ class ReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("workers emerging", stories["励"])
         self.assertIn("栃 2038", stories["励"])
 
+    def test_scan_audit_distinguishes_similar_characters(self):
+        stories = {row["kanji"]: row["mnemonic"] for row in
+                   study.get_kanji_mnemonics("路賂県懸跡踪裏衷割剖寸壺壷遞逓")}
+        self.assertEqual(len(stories), 15)
+        self.assertIn("ROAD", stories["路"])
+        self.assertIn("corrupt politician", stories["賂"])
+        self.assertIn("PREFECTURAL", stories["県"])
+        self.assertIn("SUSPENDED", stories["懸"])
+        self.assertEqual(stories["壺"], stories["壷"])
+        self.assertEqual(stories["遞"], stories["逓"])
+
     async def test_upstream_errors_do_not_expire_session(self):
         url = "/api/summary"
         denied = await self.client.get(url, headers={"Cookie": ""})
